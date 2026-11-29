@@ -30,7 +30,7 @@ const SYNC_END = `${ESC}[?2026l`;
  * counts physical rows, so a line that wraps would leave stale fragments
  * behind on every repaint. An entry with a line break still paints as one row.
  */
-function clampToWidth(text: string, columns: number): string {
+export function clampToWidth(text: string, columns: number): string {
   text = text.replace(/\r\n?|\n/g, ' ');
   const max = Math.max(4, columns - WIDTH_MARGIN);
   let width = 0;
@@ -106,8 +106,13 @@ export class LiveWindow {
     private readonly getWindow: (room: number) => readonly string[],
   ) {}
 
-  /** Records one permanent line written above the block, so the block knows the room left under the log. */
+  /**
+   * Records one permanent line written above the block, so the block knows
+   * the room left under the log. A window with no terminal to paint never
+   * reads the count, so it skips measuring the line.
+   */
   logged(line: string): void {
+    if (this.raw === undefined) return;
     this.above += rowsOf(line, terminalColumns());
   }
 
