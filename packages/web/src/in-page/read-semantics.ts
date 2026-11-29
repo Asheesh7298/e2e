@@ -156,6 +156,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     readonly matches: Element['matches'] | undefined;
     readonly tagName: (() => string) | undefined;
     readonly parentElement: (() => Element | null) | undefined;
+    readonly assignedSlot: (() => HTMLSlotElement | null) | undefined;
+    readonly getRootNode: Node['getRootNode'] | undefined;
   }
   const membersByPrototype = new Map<object, DomMembers>();
   // From `({}).constructor`, since a page can delete or replace `window.Object`.
@@ -178,6 +180,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       matches: find('matches')?.value as Element['matches'] | undefined,
       tagName: find('tagName')?.get as (() => string) | undefined,
       parentElement: find('parentElement')?.get as (() => Element | null) | undefined,
+      assignedSlot: find('assignedSlot')?.get as (() => HTMLSlotElement | null) | undefined,
+      getRootNode: find('getRootNode')?.value as Node['getRootNode'] | undefined,
     };
     membersByPrototype.set(first, members);
     return members;
@@ -190,6 +194,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     return get === undefined ? el.tagName : get.call(el);
   };
   const tagOf = (el: Element): string => rawTagOf(el).toLowerCase();
+  const rootOf = (el: Element): Node => (membersOf(el)?.getRootNode ?? el.getRootNode).call(el);
   const parentOf = (el: Element): Element | null => {
     const get = membersOf(el)?.parentElement;
     return get === undefined ? el.parentElement : get.call(el);
@@ -230,12 +235,40 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   };
   /** The global ARIA attributes that do not make Chrome ignore a `none` or `presentation` role. */
   const NOT_PRESENTATION_CONFLICTS = ['aria-dropeffect', 'aria-grabbed', 'aria-hidden'];
+  /** Attributes outside `GLOBAL_ARIA_ATTRIBUTES` that Chrome also counts as a conflict, empty or not. */
+  const CHROME_PRESENTATION_CONFLICTS = ['aria-braillelabel', 'aria-brailleroledescription', 'aria-description', 'aria-labeledby'];
+  /** The element with `id` in a document or shadow root, by the prototype's `getElementById`, which a page can replace on the instance. */
+  const byIdIn = (root: Node, id: string): Element | null => {
+    for (let proto: object | null = getPrototypeOf(root); proto !== null; proto = getPrototypeOf(proto)) {
+      const lookup: unknown = getOwnPropertyDescriptor(proto, 'getElementById')?.value;
+      if (typeof lookup === 'function') return (lookup as Document['getElementById']).call(root, id);
+    }
+    return null;
+  };
+  /**
+   * Whether Chrome keeps a `region` or `form`: a non-blank `aria-label`, any
+   * `title` or `aria-roledescription` attribute (an empty one too), or an
+   * `aria-labelledby` (or `aria-labeledby`) naming an element that exists,
+   * empty or not.
+   */
+  const chromeNamesLandmark = (el: Element): boolean => {
+    if ((attrOf(el, 'aria-label') ?? '').trim() !== '' || hasAttrOf(el, 'title') || hasAttrOf(el, 'aria-roledescription')) return true;
+    const root = rootOf(el);
+    return [attrOf(el, 'aria-labelledby'), attrOf(el, 'aria-labeledby')].join(' ').split(/[ \t\n\f\r]+/)
+      .some((id) => id !== '' && byIdIn(root, id) !== null);
+  };
+  /** Whether a token before the element's accepted role is a `region` or `form` Chrome refused, which keeps a `none` after it. */
+  const behindRefusedLandmark = (el: Element, role: string | null): boolean => {
+    const tokens = (ariaToken(el, 'role') ?? '').split(/[ \t\n\f\r]+/);
+    return tokens.slice(0, role === null ? 0 : tokens.indexOf(role)).some((token) => token === 'region' || token === 'form');
+  };
   /** The first role token Chrome accepts on the element; memoized, since each token that needs context walks the ancestors. */
   const chromeRole = memoized((el: Element): string | null =>
     (ariaToken(el, 'role') ?? '').split(/[ \t\n\f\r]+/).find((token) => chromeKeepsRole(el, token)) ?? null);
   /**
    * Whether an ancestor gives the element its required context, as Chrome
-   * walks them: a `none`, or a `div`, `span`, `slot`, or custom element with no
+   * walks them in the flat tree: a `none` (unless a refused `region` or `form`
+   * comes before it), or a `div`, `span`, `slot`, or custom element with no
    * `role` token, is passed through, and anything else ends the walk, a role it
    * refused or does not know included. Shadow roots do not end it.
    */
@@ -245,24 +278,43 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
       if (context.tags.indexOf(tag) !== -1) return true;
       const explicit = chromeRole(node);
       if (explicit !== null && context.roles.indexOf(explicit) !== -1) return true;
-      if (explicit === 'none' || explicit === 'presentation') continue;
+      // A `none` behind a refused `region` or `form` ends the walk, as that landmark would.
+      if ((explicit === 'none' || explicit === 'presentation') && !behindRefusedLandmark(node, explicit)) continue;
       const tokens = (ariaToken(node, 'role') ?? '').split(/[ \t\n\f\r]+/);
       if (tokens.some((token) => token !== '')) return false;
       if (['div', 'span', 'slot'].indexOf(tag) === -1 && tag.indexOf('-') === -1) return false;
     }
     return false;
   };
-  /** The element's parent, or its shadow host at a shadow root. */
+  /**
+   * The element's parent in the flat tree Chrome walks: the slot it is
+   * assigned to, else its parent, else its shadow host at a shadow root.
+   */
   const composedParent = (el: Element): Element | null => {
+    const read = membersOf(el)?.assignedSlot;
+    const slot = (read === undefined ? el.assignedSlot : read.call(el)) ?? closedSlotOf(el);
+    if (slot !== null && slot !== undefined) return slot;
     const parent = parentOf(el);
     if (parent !== null) return parent;
-    const root = el.getRootNode();
-    return root instanceof ShadowRoot ? root.host : null;
+    // By `host`, not `instanceof ShadowRoot`, which fails for a root from another frame.
+    return (rootOf(el) as { readonly host?: Element }).host ?? null;
+  };
+  /** The slot in a tracked closed shadow root the element is assigned to, which `assignedSlot` hides. */
+  const closedSlotOf = (el: Element): HTMLSlotElement | null => {
+    const host = parentOf(el);
+    const roots = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
+    const root = host === null ? undefined : roots?.get(host);
+    if (root === undefined) return null;
+    const slots = root.querySelectorAll('slot');
+    for (let index = 0; index < slots.length; index++) {
+      if (slots[index]!.assignedElements().indexOf(el) !== -1) return slots[index]!;
+    }
+    return null;
   };
   /** Whether Chrome accepts a role token on the element; a refused one gives way to the next token. */
   const chromeKeepsRole = (el: Element, role: string): boolean => {
     if (ARIA_ROLES.indexOf(role) === -1 && CHROME_ONLY_ROLES.indexOf(role) === -1) return false;
-    if (role === 'region' || role === 'form') return hasOwnName(el);
+    if (role === 'region' || role === 'form') return chromeNamesLandmark(el);
     const context = REQUIRED_CONTEXT[role];
     return context === undefined || inRequiredContext(el, context);
   };
@@ -274,13 +326,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    */
   const isSectioning = memoized((el: Element): boolean => {
     if (attrOf(el, 'role') === 'region') return true;
-    const tokens = (ariaToken(el, 'role') ?? '').split(/[ \t\n\f\r]+/);
     const role = chromeRole(el);
     // A `none` behind a refused `region` or `form` stays `none`, conflict or not.
-    const behindLandmark = tokens.slice(0, role === null ? 0 : tokens.indexOf(role)).some((token) => token === 'region' || token === 'form');
+    const behindLandmark = behindRefusedLandmark(el, role);
     // Chrome's conflict rule, which skips three attributes `hasPresentationConflict` counts as Playwright does.
-    const presentationIgnored = !behindLandmark && (role === 'none' || role === 'presentation') && (isFocusable(el) || isEditingHost(el) ||
-      GLOBAL_ARIA_ATTRIBUTES.some(([name]) => NOT_PRESENTATION_CONFLICTS.indexOf(name) === -1 && hasAttrOf(el, name)));
+    const presentationIgnored = !behindLandmark && (role === 'none' || role === 'presentation') && (isFocusable(el, hasHtmlTabIndex) || isEditingHost(el) ||
+      GLOBAL_ARIA_ATTRIBUTES.some(([name]) => NOT_PRESENTATION_CONFLICTS.indexOf(name) === -1 && hasAttrOf(el, name)) ||
+      CHROME_PRESENTATION_CONFLICTS.some((name) => hasAttrOf(el, name)));
     if (role === null || presentationIgnored) return SECTIONING_TAGS.indexOf(tagOf(el)) !== -1;
     return SECTIONING_ROLES.indexOf(role) !== -1;
   });
@@ -292,12 +344,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    * for it, so a `<div role="article">` scopes it like an `<article>`.
    */
   const isPageLevel = (el: Element): boolean => {
-    for (let candidate: Element | null = el; candidate !== null;) {
-      for (let ancestor: Element | null = candidate; ancestor !== null; ancestor = parentOf(ancestor)) {
-        if (isSectioning(ancestor)) return false;
-      }
-      const root = candidate.getRootNode();
-      candidate = root instanceof ShadowRoot ? root.host : null;
+    for (let ancestor: Element | null = el; ancestor !== null; ancestor = composedParent(ancestor)) {
+      if (isSectioning(ancestor)) return false;
     }
     return true;
   };
@@ -356,13 +404,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
   /** True when `tabindex` parses as a number, as Playwright reads it. */
   const hasTabIndex = (el: Element): boolean => !Number.isNaN(Number(String(attrOf(el, 'tabindex'))));
 
-  /** Whether a person can focus the element, as Playwright decides presentational-role conflicts. */
-  const isFocusable = (el: Element): boolean => {
+  /** True when `tabindex` parses as an HTML integer (its leading digits) a 32-bit int holds, as Chrome reads it. */
+  const hasHtmlTabIndex = (el: Element): boolean => {
+    const digits = /^[\t\n\f\r ]*([+-]?\d+)/.exec(attrOf(el, 'tabindex') ?? '');
+    const value = digits === null ? NaN : Number(digits[1]);
+    return value >= -2_147_483_648 && value <= 2_147_483_647;
+  };
+
+  /**
+   * Whether a person can focus the element, as Playwright decides
+   * presentational-role conflicts; `tabIndexed` swaps in Chrome's `tabindex` parse.
+   */
+  const isFocusable = (el: Element, tabIndexed: (el: Element) => boolean = hasTabIndex): boolean => {
     const tag = tagOf(el);
     if (['button', 'input', 'select', 'textarea', 'option', 'optgroup'].indexOf(tag) !== -1 && elementMatches(el, ':disabled')) {
       return false;
     }
-    if (hasTabIndex(el) || ['button', 'details', 'select', 'textarea'].indexOf(tag) !== -1) return true;
+    if (tabIndexed(el) || ['button', 'details', 'select', 'textarea'].indexOf(tag) !== -1) return true;
     if (tag === 'a' || tag === 'area') return hasAttrOf(el, 'href');
     return tag === 'input' && !(el as HTMLInputElement).hidden;
   };
@@ -560,8 +618,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
 
   const implicitRole = memoized((el: Element): string | null => computeRole(el, true));
   /**
-   * The ARIA role Playwright's `getAriaRole` reads: the tag's role, without the
-   * editor-host textbox. A plain `<div contenteditable>` has none.
+   * The element's ARIA role without the editor-host textbox, as `toHaveRole`
+   * reads it: lowercase tokens, and a header's scope by Chrome's rule. A plain
+   * `<div contenteditable>` has none.
    */
   const ariaRoleOf = memoized((el: Element): string | null => computeRole(el, false));
 
@@ -796,7 +855,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
    */
   const rangeValueOf = (el: Element): string | null => {
     const filled = (name: string): string | null => {
-      const text = el.getAttribute(name);
+      const text = attrOf(el, name);
       return text === null || text.trim() === '' ? null : text;
     };
     const aria = filled('aria-valuetext') ?? filled('aria-valuenow');
@@ -804,7 +863,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode>(
     // Only a native range control has a value beyond its ARIA attributes, so a
     // stray `value` attribute on a generic widget is not read. By name, since
     // an element adopted from another frame keeps that frame's prototype.
-    if (!isHtml(el) || (el.localName !== 'meter' && el.localName !== 'progress') || !el.hasAttribute('value')) {
+    if (!isHtml(el) || (el.localName !== 'meter' && el.localName !== 'progress') || !hasAttrOf(el, 'value')) {
       return null;
     }
     // The built-in getter, never `el.value`, which a page's own getter (a

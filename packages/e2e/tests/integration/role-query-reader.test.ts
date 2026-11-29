@@ -90,6 +90,7 @@ test('role queries agree with the matchers', async ({ app, browser, screen }) =>
   }
   await expect(screen.getByRole('banner', { name: 'Unnamed form header' })).toHaveCount(0);
   await expect(screen.getByRole('banner', { name: 'Editable header' })).toHaveCount(1);
+  await expect(screen.getByRole('banner', { name: 'Editable header' })).toHaveRole('textbox');
   await expect(screen.getByRole('contentinfo', { name: 'Editable footer' })).toHaveCount(1);
   await expect(screen.getByRole('heading', { name: 'Archived', disabled: false })).toHaveCount(0);
   await expect(screen.getByRole('heading', { name: 'Archived', disabled: true })).toBeDisabled();
@@ -99,6 +100,8 @@ test('role queries agree with the matchers', async ({ app, browser, screen }) =>
 
 test('a disabled filter keeps the matches and order of the query without it', async ({ app, browser, screen }) => {
   await app.open('/');
+  // The page adds a button 400 ms after load; wait for it so it cannot land between the counts below.
+  await expect(screen.getByRole('button', { name: 'Late arrival' })).toHaveCount(1);
   const closedRoot = (buttons: string) => browser.evaluate((html) => {
     document.body.innerHTML = '<div id="host"></div>';
     document.getElementById('host')!.attachShadow({ mode: 'closed' }).innerHTML = html;

@@ -83,6 +83,56 @@ describe('header scope', () => {
 });
 
 describe('header scope with a shadowing form field', () => {
+  it('scopes a header as Chrome does through slots, presentation conflicts, landmark names, and tabindex', async () => {
+    await page.setContent(`
+      <div id="list-host"><div role="listitem article"><header data-testid="slotted-in-list">Item</header></div></div>
+      <ul><x-host id="button-host"><nav role="listitem"><header data-testid="slotted-behind-button">Item</header></nav></x-host></ul>
+      <div id="article-host"><header data-testid="slotted-in-article">Item</header></div>
+      <nav role="none" aria-description="Help"><header data-testid="described-none">Item</header></nav>
+      <nav role="presentation" aria-braillelabel=""><header data-testid="braille-none">Item</header></nav>
+      <nav role="region article" aria-labelledby="missing"><header data-testid="unnamed-region">Item</header></nav>
+      <nav role="form article" title=""><header data-testid="titled-form">Item</header></nav>
+      <nav role="region article" aria-labelledby="empty-label"><header data-testid="empty-labelled-region">Item</header></nav><span id="empty-label"></span>
+      <nav role="none" tabindex="0tail"><header data-testid="tabindex-digits">Item</header></nav>
+      <nav role="none" tabindex=""><header data-testid="tabindex-empty">Item</header></nav>
+      <nav role="none" tabindex="2147483648"><header data-testid="tabindex-overflow">Item</header></nav>
+      <nav role="form article" aria-roledescription=""><header data-testid="described-form">Item</header></nav>
+      <span id="alias-label">Filters</span>
+      <nav role="region article" aria-labeledby="alias-label"><header data-testid="alias-labelled-region">Item</header></nav>
+      <nav role="none" aria-labeledby=""><header data-testid="alias-labelled-none">Item</header></nav>
+      <ul><div role="region none" aria-labelledby="missing"><nav role="listitem"><header data-testid="behind-refused-region">Item</header></nav></div></ul>
+      <div id="closed-host"><header data-testid="slotted-in-closed-article">Item</header></div>
+    `);
+    await page.evaluate(() => {
+      document.getElementById('list-host')!.attachShadow({ mode: 'open' }).innerHTML = '<ul><slot></slot></ul>';
+      document.getElementById('button-host')!.attachShadow({ mode: 'open' }).innerHTML = '<div role="button"><slot></slot></div>';
+      document.getElementById('article-host')!.attachShadow({ mode: 'open' }).innerHTML = '<article><slot></slot></article>';
+      // The web engine's init script records closed roots here; a bare page needs it set by hand.
+      const host = document.getElementById('closed-host')!;
+      const closed = host.attachShadow({ mode: 'closed' });
+      closed.innerHTML = '<article><slot></slot></article>';
+      Reflect.set(globalThis, Symbol.for('e2e.closedShadowRoots'), new WeakMap([[host, closed]]));
+    });
+    const nodes = await captureByTestId();
+    // Each answer is Chrome's accessibility tree: `banner` there, `sectionheader` where these read no landmark.
+    expect(nodes.get('slotted-in-list')?.role).toBe('banner');
+    expect(nodes.get('slotted-behind-button')?.role).not.toBe('banner');
+    expect(nodes.get('slotted-in-article')?.role).not.toBe('banner');
+    expect(nodes.get('described-none')?.role).not.toBe('banner');
+    expect(nodes.get('braille-none')?.role).not.toBe('banner');
+    expect(nodes.get('unnamed-region')?.role).not.toBe('banner');
+    expect(nodes.get('titled-form')?.role).toBe('banner');
+    expect(nodes.get('empty-labelled-region')?.role).toBe('banner');
+    expect(nodes.get('tabindex-digits')?.role).not.toBe('banner');
+    expect(nodes.get('tabindex-empty')?.role).toBe('banner');
+    expect(nodes.get('tabindex-overflow')?.role).toBe('banner');
+    expect(nodes.get('described-form')?.role).toBe('banner');
+    expect(nodes.get('alias-labelled-region')?.role).toBe('banner');
+    expect(nodes.get('alias-labelled-none')?.role).not.toBe('banner');
+    expect(nodes.get('behind-refused-region')?.role).not.toBe('banner');
+    expect(nodes.get('slotted-in-closed-article')?.role).not.toBe('banner');
+  });
+
   it('reads a header in a form whose field is named parentElement without looping', async () => {
     await page.setContent('<form aria-label="Looped"><input name="parentElement"><header data-testid="looped">Site</header></form>');
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'ariaRole' as const } };
