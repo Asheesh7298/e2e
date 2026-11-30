@@ -304,6 +304,15 @@ export interface WebOptions {
    */
   readonly reducedMotion?: WebMedia['reducedMotion'];
   /**
+   * The `forced-colors` every page reports from its first paint, as
+   * Playwright's own `forcedColors` context option sets it: `'active'`
+   * renders the page as Windows high-contrast mode does, to catch content
+   * that disappears when the OS replaces its colors. Defaults to `'none'`,
+   * as Playwright applies it. `browser.emulateMedia` changes it for the rest
+   * of one attempt.
+   */
+  readonly forcedColors?: WebMedia['forcedColors'];
+  /**
    * Scripts every document runs before the page's own, in every tab and
    * frame: JavaScript source, a `{ path }` relative to the project root, or a
    * function, which cannot close over test variables.
@@ -404,7 +413,7 @@ export class PlaywrightSurface {
     this.userAgent = options.userAgent;
     this.locale = options.locale;
     this.timezoneId = options.timezoneId;
-    this.media = obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion });
+    this.media = obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion, forcedColors: options.forcedColors });
     this.configuredInitScripts = new ConfiguredInitScripts(options.initScripts ?? []);
   }
 

@@ -1,6 +1,6 @@
 /**
  * The CSS media features the engine emulates: one set of values from
- * `web({ colorScheme, reducedMotion })` for every attempt, and the same names
+ * `web({ colorScheme, reducedMotion, forcedColors })` for every attempt, and the same names
  * on `browser.emulateMedia()` for the rest of one.
  */
 
@@ -12,12 +12,15 @@ export interface WebMedia {
   readonly colorScheme?: 'light' | 'dark' | 'no-preference';
   /** `prefers-reduced-motion`: `'reduce'` or `'no-preference'`. */
   readonly reducedMotion?: 'reduce' | 'no-preference';
+  /** `forced-colors`: `'active'`, as in Windows high-contrast mode, which replaces the page's colors with a few system ones, or `'none'`. */
+  readonly forcedColors?: 'active' | 'none';
 }
 
 /** Every emulated feature and the values it takes, kept equal to `WebMedia` by the compiler. */
 const MEDIA_VALUES = {
   colorScheme: ['light', 'dark', 'no-preference'],
   reducedMotion: ['reduce', 'no-preference'],
+  forcedColors: ['active', 'none'],
 } as const satisfies { readonly [Key in keyof WebMedia]-?: readonly NonNullable<WebMedia[Key]>[] };
 
 /** The feature names `WebMedia` takes, for unknown-key checks. */
