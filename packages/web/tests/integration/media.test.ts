@@ -6,10 +6,11 @@
  * the `browser` fixture, as the attempt executor drives them.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { firefox } from 'playwright-core';
 import type { EngineCleanupContext, EngineFixtureContext, EngineHandle, OperationContext } from '@e2e-dev/core/engine';
 import { web, surfaceOf, type Browser, type WebMedia, type WebOptions } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -114,8 +115,8 @@ describe('media emulation', () => {
     }
   });
 
-  it('forces colors from the first page, through a restart, and turns them off with emulateMedia', async () => {
-    const engine = await boot({ forcedColors: 'active', colorScheme: 'dark' });
+  for (const browserName of ['chromium', 'firefox'] as const) it.skipIf(browserName === 'firefox' && !existsSync(firefox.executablePath()))(`forces colors from the first page, through a restart, and turns them off with emulateMedia, in ${browserName}`, async () => {
+    const engine = await boot({ browser: browserName, forcedColors: 'active', colorScheme: 'dark' });
     const browser = fixtureOf(engine);
     const forced = () => surfaceOf(engine)!.page().evaluate(() => matchMedia('(forced-colors: active)').matches);
     try {

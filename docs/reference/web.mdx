@@ -62,7 +62,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`timezoneId`](#timezoneid) | `string` | the machine's |
 | [`colorScheme`](#media-emulation) | `'light' \| 'dark' \| 'no-preference'` | the browser's own |
 | [`reducedMotion`](#media-emulation) | `'reduce' \| 'no-preference'` | the browser's own |
-| [`forcedColors`](#media-emulation) | `'active' \| 'none'` | `'none'` |
+| [`forcedColors`](#media-emulation) | `'active' \| 'none'` | the browser's own |
 | [`initScripts`](#init-scripts) | `WebInitScript[]` | - |
 | [`webmcp`](#webmcp) | `boolean` | `false` |
 
@@ -432,6 +432,9 @@ await browser.emulateMedia({ forcedColors: 'active' });
 - A tab the app opens itself gets a test's change as it appears, on a
   persistent context too, so a script it runs at load may still read the
   configured values.
+- In Firefox, `forcedColors` is set on each page rather than on the browser
+  context, so a tab the app opens itself gets it as it appears, like a
+  test's change.
 
 ```ts
 export interface WebMedia {

@@ -307,9 +307,11 @@ export interface WebOptions {
    * The `forced-colors` every page reports from its first paint, as
    * Playwright's own `forcedColors` context option sets it: `'active'`
    * renders the page as Windows high-contrast mode does, to catch content
-   * that disappears when the OS replaces its colors. Defaults to `'none'`,
-   * as Playwright applies it. `browser.emulateMedia` changes it for the rest
-   * of one attempt.
+   * that disappears when the OS replaces its colors. Defaults to the
+   * browser's own. `browser.emulateMedia` changes it for the rest of one
+   * attempt. In Firefox it is set on each page only, since a context-level
+   * value there cannot be turned off later, so a tab the app opens itself
+   * gets it as the session reaches the tab.
    */
   readonly forcedColors?: WebMedia['forcedColors'];
   /**
@@ -626,7 +628,7 @@ export class PlaywrightSurface {
         ...(this.locale === undefined ? {} : { locale: this.locale }),
         ...(this.timezoneId === undefined ? {} : { timezoneId: this.timezoneId }),
         // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it.
-        ...this.media,
+        ...contextMedia(this.browserName, this.media),
         ...(this.headers === undefined ? {} : { serviceWorkers: 'block' as const }),
       },
       configure: async (target) => {
@@ -1708,4 +1710,15 @@ function measureViewportIntersection(element: Element): Promise<ViewportIntersec
     // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
     ((view as ClockHost).__pwClock?.builtins ?? view).requestAnimationFrame(() => {});
   });
+}
+
+/**
+ * The media features a new context takes. Firefox leaves `forcedColors` out:
+ * set on its context, a later `page.emulateMedia({ forcedColors: 'none' })`
+ * does not turn it off, so the session sets it on each page instead.
+ */
+function contextMedia(browser: BrowserName, media: WebMedia): WebMedia {
+  if (browser !== 'firefox' || media.forcedColors === undefined) return media;
+  const { forcedColors: _perPage, ...rest } = media;
+  return rest;
 }
