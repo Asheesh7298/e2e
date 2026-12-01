@@ -627,7 +627,8 @@ export class PlaywrightSurface {
         ...(this.userAgent === undefined ? {} : { userAgent: this.userAgent }),
         ...(this.locale === undefined ? {} : { locale: this.locale }),
         ...(this.timezoneId === undefined ? {} : { timezoneId: this.timezoneId }),
-        // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it.
+        // On the context too, so a tab the app opens itself paints with the configured values before the session reaches it;
+        // except Firefox's forcedColors, which the session sets per page (see contextMedia).
         ...contextMedia(this.browserName, this.media),
         ...(this.headers === undefined ? {} : { serviceWorkers: 'block' as const }),
       },
