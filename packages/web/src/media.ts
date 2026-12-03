@@ -4,6 +4,7 @@
  * on `browser.emulateMedia()` for the rest of one.
  */
 
+import type { BrowserName } from './browser-connection.ts';
 import { describe } from './support.ts';
 
 /** User preferences a page reads through `@media` rules and `matchMedia`, as Playwright's `emulateMedia` sets them. */
@@ -46,4 +47,15 @@ export function mediaLabel(media: unknown): string {
     const value: unknown = Reflect.get(media, key);
     return typeof value === 'string' && mediaProblem(String, key, value) === undefined ? [`${key}: ${value}`] : [];
   }).join(', ');
+}
+
+/**
+ * The media features a new context takes. Firefox leaves `forcedColors` out:
+ * set on its context, a later `page.emulateMedia({ forcedColors: 'none' })`
+ * does not turn it off, so the session sets it on each page instead.
+ */
+export function contextMedia(browser: BrowserName, media: WebMedia): WebMedia {
+  if (browser !== 'firefox' || media.forcedColors === undefined) return media;
+  const { forcedColors: _perPage, ...rest } = media;
+  return rest;
 }

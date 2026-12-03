@@ -70,7 +70,7 @@ import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT, CLOSED_SHADOW_ROOTS_KEY } from './clos
 import { scrollToEdge } from './scroll-to.ts';
 import { MODAL_ORDER_INIT_SCRIPT } from './modal-dialogs.ts';
 import { ConfiguredInitScripts, type WebInitScript } from './init-scripts.ts';
-import type { WebMedia } from './media.ts';
+import { contextMedia, type WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall, type ClockHost } from './clock.ts';
 import { SECURE_FIELD_SELECTOR, type RawNodeData } from './read-node.ts';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
@@ -1711,15 +1711,4 @@ function measureViewportIntersection(element: Element): Promise<ViewportIntersec
     // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
     ((view as ClockHost).__pwClock?.builtins ?? view).requestAnimationFrame(() => {});
   });
-}
-
-/**
- * The media features a new context takes. Firefox leaves `forcedColors` out:
- * set on its context, a later `page.emulateMedia({ forcedColors: 'none' })`
- * does not turn it off, so the session sets it on each page instead.
- */
-function contextMedia(browser: BrowserName, media: WebMedia): WebMedia {
-  if (browser !== 'firefox' || media.forcedColors === undefined) return media;
-  const { forcedColors: _perPage, ...rest } = media;
-  return rest;
 }
