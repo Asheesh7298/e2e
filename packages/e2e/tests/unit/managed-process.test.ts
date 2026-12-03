@@ -42,7 +42,7 @@ describe('ManagedProcess', () => {
   });
 
   it.each(['http://127.0.0.1:4322/', 'http://127.0.0.2:4321/', 'http://localhost:4321/'])(
-    'preflights a different readiness endpoint %s and reports the runner-picked port',
+    'preflights a different readiness endpoint %s, freeing the held port it names first, and reports the runner-picked port',
     async (readyUrl) => {
       const release = vi.fn();
       const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
@@ -57,7 +57,11 @@ describe('ManagedProcess', () => {
           message: `${readyUrl} answered before app.command started. Another process or a service of this run is serving it. e2e picked app port 4321 for this target.`,
         });
         expect(app.spawned).toBe(false);
-        expect(release).not.toHaveBeenCalled();
+        if (readyUrl.includes(':4321/')) {
+          expect(release).toHaveBeenCalledBefore(fetch);
+        } else {
+          expect(release).not.toHaveBeenCalled();
+        }
       } finally {
         fetch.mockRestore();
         await app.stop();

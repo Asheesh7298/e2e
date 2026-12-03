@@ -739,7 +739,8 @@ readyUrl: 'http://localhost:3000/health', // default: url
 - `{port}` in it is the port of `url`.
 - The runner skips the preflight probe only if the readiness URL's parsed
   hostname and effective port match the app's held hostname and port. It probes
-  any other readiness URL before spawn, including `localhost` when the app uses `127.0.0.1`.
+  any other readiness URL before spawn, including `localhost` when the app uses `127.0.0.1`,
+  and frees the held port first when that URL names it.
   It polls for readiness after spawn.
 
 #### The app's site
@@ -788,9 +789,12 @@ origins you list. See
 
 A `url` on a literal loopback address with port `0` (`http://127.0.0.1:0`,
 `http://[::1]:0`) asks the run for a free TCP port. The port replaces the `0`
-in the base URL, the default `readyUrl`, and the report. The runner holds
-the port until it spawns the command or excludes the target. Pass the port
-to the command through `{port}` in `args` or `env`.
+in the base URL, the default `readyUrl`, and the report. The command must
+take the port through `{port}` in `args` or `env`. The runner holds the port
+until it spawns the command or excludes the target, or until a preflight
+probe of a `readyUrl` on another host names that port. Between that release
+and the app's own bind, another process can still take the port; rerun if
+the app then fails to start.
 
 ```ts title="e2e.config.ts"
 engine: web(),

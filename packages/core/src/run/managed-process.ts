@@ -141,13 +141,18 @@ export interface PortReservation {
   release(): void;
 }
 
+/** The readiness URL's hostname and effective port, or `undefined` when it does not parse. */
+function probeEndpoint(readyUrl: string): { hostname: string; port: number } | undefined {
+  const url = URL.parse(readyUrl);
+  if (url === null) return undefined;
+  return { hostname: url.hostname, port: url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port) };
+}
+
 /** A readiness probe at the reserved host and port would hit our own listener. */
 function holdsEndpoint(readyUrl: string, reservations: readonly PortReservation[]): boolean {
-  if (reservations.length === 0) return false;
-  const url = URL.parse(readyUrl);
-  if (url === null) return false;
-  const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
-  return reservations.some((reservation) => reservation.held && reservation.host === url.hostname && reservation.port === port);
+  const endpoint = probeEndpoint(readyUrl);
+  if (endpoint === undefined) return false;
+  return reservations.some((reservation) => reservation.held && reservation.host === endpoint.hostname && reservation.port === endpoint.port);
 }
 
 /**
@@ -244,6 +249,10 @@ export class ManagedProcess {
       if (this.command.reuseExisting === true && !reuse) {
         this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
       }
+      // Another name for the held port (`localhost`, another loopback address)
+      // must reach whatever else serves it, not be accepted and reset by ours.
+      const probePort = probeEndpoint(readyUrl)?.port;
+      for (const reservation of reservations) if (reservation.port === probePort) reservation.release();
       if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
         if (reuse) {
           this.reusedExisting = true;
