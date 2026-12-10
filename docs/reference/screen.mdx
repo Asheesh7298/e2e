@@ -130,7 +130,8 @@ The web engine derives the roles from HTML the way HTML-AAM does:
   and a sectioning role is a first accepted token of `article`,
   `complementary`, `main`, or `navigation` in any letter case. A `role` of
   exactly `region` scopes too, as Playwright's `[role=region]` does, though
-  Chrome does not. `getByRole` finds them by the same rule.
+  Chrome does not. On Playwright, `getByRole` applies this scope rule to
+  Playwright's matches.
 - `<form>` and `<section>` are `form` and `region` only when they carry an
   `aria-label`, `aria-labelledby`, or `title`.
 - `<menu>` is a `list`; only `role="menu"` is a `menu`.

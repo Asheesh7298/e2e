@@ -30,8 +30,7 @@ export function readsAsSelector(body: ReadsAsSelectorBody): string {
  * query before it, kept when the reader agrees, so the query's matches keep
  * their order. Each state is read alone, so a name the reader cannot compute
  * does not cost the answer, and an editing host keeps its tag's role. A read
- * that throws keeps the match: a scope, `has`, or `nth` reads nodes the final
- * `e2e-read` step never reaches, so throwing would fail a query main answers.
+ * that throws cannot confirm the requested role or state.
  */
 export const READS_AS_SELECTOR_ENGINE_SOURCE = `() => {
   const read = (${readSemanticsFunction.toString()});
@@ -52,7 +51,7 @@ export const READS_AS_SELECTOR_ENGINE_SOURCE = `() => {
       try {
         return read(root, { ...reader, mode: { kind } }) === expected;
       } catch {
-        return true;
+        return false;
       }
     };
     if (body.role !== undefined && !reads('ariaRole', body.role)) return [];

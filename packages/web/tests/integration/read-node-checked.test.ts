@@ -137,6 +137,19 @@ describe('header scope with a shadowing form field', () => {
       'alias-labelled-none', 'behind-refused-region', 'slotted-in-closed-article']) expect(nodes.has(id), id).toBe(true);
   });
 
+  it('ends landmark scope at the document even when the page assigns a host property', async () => {
+    await page.setContent('<nav id="unrelated"></nav><header data-testid="page-header">Page header</header>');
+    await page.evaluate(() => {
+      Reflect.set(document, 'host', document.getElementById('unrelated'));
+    });
+    try {
+      const nodes = await captureByTestId();
+      expect(nodes.get('page-header')?.role).toBe('banner');
+    } finally {
+      await page.evaluate(() => { Reflect.deleteProperty(document, 'host'); });
+    }
+  });
+
   it('reads a header in a form whose field is named parentElement without looping', async () => {
     await page.setContent('<form aria-label="Looped"><input name="parentElement"><header data-testid="looped">Site</header></form>');
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'ariaRole' as const } };

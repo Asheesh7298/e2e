@@ -160,11 +160,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const ariaToken = (el: Element, name: string): string | null =>
     attrOf(el, name)?.replace(/[A-Z]+/g, (upper) => upper.toLowerCase()) ?? null;
   /**
-   * The DOM members the reader calls, as the element's prototype chain defines
-   * them, so a form's field named `matches`, `parentElement`, `tagName`,
-   * `getAttribute`, or `hasAttribute` cannot replace them. Read from the chain,
-   * not from `Element` or `Node`, which a page can delete; resolved once per
-   * prototype.
+   * Resolve DOM members from the base of the element's prototype chain.
+   * Form fields and overrides on custom elements can shadow these names,
+   * and a page can also delete its global `Element` or `Node`.
    */
   interface DomMembers {
     readonly getAttribute: Element['getAttribute'] | undefined;
@@ -184,11 +182,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const cached = membersByPrototype.get(first);
     if (cached !== undefined) return cached;
     const find = (name: string): PropertyDescriptor | undefined => {
-      for (let proto: object | null = first; proto !== null; proto = getPrototypeOf(proto)) {
-        const descriptor = getOwnPropertyDescriptor(proto, name);
-        if (descriptor !== undefined) return descriptor;
+      let member: PropertyDescriptor | undefined;
+      for (let proto = first, parent = getPrototypeOf(proto); parent !== null; proto = parent, parent = getPrototypeOf(parent)) {
+        member = getOwnPropertyDescriptor(proto, name) ?? member;
       }
-      return undefined;
+      return member;
     };
     const members: DomMembers = {
       getAttribute: find('getAttribute')?.value as Element['getAttribute'] | undefined,
@@ -1875,7 +1873,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const parentOrHostOf = (el: Element): Element | null => {
     const parent = parentOf(el);
     if (parent !== null) return parent;
-    return (rootOf(el) as { readonly host?: Element }).host ?? null;
+    const root = rootOf(el);
+    if (root.nodeType !== 11) return null;
+    const prototype: object | null = getPrototypeOf(root);
+    const host = prototype === null ? undefined : getOwnPropertyDescriptor(prototype, 'host')?.get;
+    return (host?.call(root) as Element | undefined) ?? null;
   };
 
   /**

@@ -158,7 +158,7 @@ test('reads through a form whose fields shadow getAttribute, hasAttribute, and p
   await expect(screen.getByText('Go')).toBeEnabled();
 });
 
-test('keeps a match whose disabled read throws', async ({ app, browser, screen }) => {
+test('reads disabled through the DOM when a custom element overrides getAttribute', async ({ app, browser, screen }) => {
   await app.open('/');
   await browser.evaluate(() => {
     customElements.define('broken-button', class extends HTMLElement {
@@ -170,6 +170,9 @@ test('keeps a match whose disabled read throws', async ({ app, browser, screen }
     document.body.innerHTML = '<broken-button role="button" aria-label="Broken" tabindex="0"><span>Inner</span></broken-button>';
   });
   await expect(screen.getByRole('button', { name: 'Broken', disabled: false }).getByText('Inner')).toHaveCount(1);
+  await expect(screen.getByRole('button', { name: 'Broken', disabled: true }).getByText('Inner')).toHaveCount(0);
+  await browser.evaluate(() => document.querySelector('broken-button')!.setAttribute('aria-disabled', 'TrUe'));
+  await expect(screen.getByRole('button', { name: 'Broken', disabled: false }).getByText('Inner')).toHaveCount(0);
   await expect(screen.getByRole('button', { name: 'Broken', disabled: true }).getByText('Inner')).toHaveCount(1);
 });
 
@@ -216,7 +219,7 @@ describe('role queries and the reader', () => {
     const ordered = resultByTitle(outcome, 'a disabled filter keeps the matches and order of the query without it');
     expect(ordered.attempts.at(-1)?.error, JSON.stringify(ordered.attempts.at(-1)?.error)).toBeUndefined();
     expect(ordered.status).toBe('passed');
-    for (const title of ['reads a form whose field is named matches', 'survives form fields that shadow the reader', 'reads through a form whose fields shadow getAttribute, hasAttribute, and parentElement', 'keeps a match whose disabled read throws', 'walks to a shadow host for a context role']) {
+    for (const title of ['reads a form whose field is named matches', 'survives form fields that shadow the reader', 'reads through a form whose fields shadow getAttribute, hasAttribute, and parentElement', 'reads disabled through the DOM when a custom element overrides getAttribute', 'walks to a shadow host for a context role']) {
       const form = resultByTitle(outcome, title);
       expect(form.attempts.at(-1)?.error, `${title}: ${JSON.stringify(form.attempts.at(-1)?.error)}`).toBeUndefined();
       expect(form.status, title).toBe('passed');
