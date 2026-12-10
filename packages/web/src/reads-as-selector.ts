@@ -7,7 +7,7 @@
  * find what its matchers then read.
  */
 
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
+import { readSemanticsFunction } from '@e2e-dev/dom';
 
 /** Playwright selector engine name; `e2e-reads-as=<json>` keeps the matches that read as the body says. */
 export const READS_AS_SELECTOR_ENGINE = 'e2e-reads-as';

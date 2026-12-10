@@ -8,19 +8,23 @@ https://e2e.com/docs/<path>.
 
 - A complete file
 - Structure: one describe, arrange-act-assert, one behavior
+- Cases: what each requirement needs
+- Review: before the suite is done
 - Registration
 - Fixtures
 - Locators
 - expect
 - Sign-in sessions
 - Start near the screen under test
+- Popups, windows, and a second user
 - The browser fixture (browser only)
 - Habits
 
-Always read "A complete file" and "Structure" first. Load later API sections
-(`Registration`, `Fixtures`, `Locators`, `expect`, `Sign-in sessions`,
-`The browser fixture`) only as needed: each keeps the rules that trip
-agents up and names the docs page with the full API.
+Always read "A complete file", "Structure", "Cases", and "Review" first. Load
+later API sections (`Registration`, `Fixtures`, `Locators`, `expect`,
+`Sign-in sessions`, `Popups, windows, and a second user`,
+`The browser fixture`) only as needed: each keeps the
+rules that trip agents up and names the docs page with the full API.
 
 ## A complete file
 
@@ -225,6 +229,69 @@ Write every test so a failing title names what broke.
   `agent.waitFor` confirms preceding `agent.act` steps for the replay cache
   (`expect.poll` and plain-value `expect` confirm nothing).
 
+## Cases: what each requirement needs
+
+List the cases before writing tests: one happy path per requirement misses
+most regressions. For each sentence of the requirement, add every case below
+that applies, each as its own test with its own arrange steps.
+
+- **A limit it states:** the largest and the smallest allowed value, the
+  first value outside each end, and empty, whitespace-only, zero, and
+  negative input where a value is required.
+- **A rule that compares records** ("already exists", "at most N"): break it
+  with a record the test created, not only with seeded data.
+- **A row action:** keep the two-item minimum from "Act on the second item
+  shown" (unless the requirement is about position 1), adding a third row
+  where the list allows when both neighbors need checking. Repeat each row
+  action available in that view with each view control on that list
+  (filter, sort, search) switched on alone, acting on the second row shown
+  after the control hides or moves an earlier row.
+- **A reversible action** (tick, favorite, lock): one test does it, another
+  starts from the done state and undoes it.
+- **A sum, count, or progress line:** at least three counted items with
+  different values, plus one in an excluded state when the figure excludes
+  any.
+- **A view control** (filter, sort, search): for a filter or search, a list
+  where every item matches, one where none does, and a mixed one; for a
+  sort, create the records out of that order.
+- **A rejection** (a refused form, a failed sign-in): the message, and
+  that the state the refusal protects held, such as no record created or
+  changed, or protected content still gated. For each, add a test where a
+  valid try follows the rejected one.
+- **A state it says is kept or ended** (saved, signed out, removed): in its
+  own test, wait for confirmation, reload or reopen afresh, and check it
+  there; for a signed-out or removed state, also open the screen that
+  needed it.
+- **A fixed set** (the seeded items, the options of a select): compare the
+  whole rendered list (`toHaveText([...])` when order is promised, or
+  sorted copies when only membership is promised), and run one test per
+  member with `test.each` when each member has behavior to exercise (row
+  shape: see `Fixtures`), never only the first two.
+
+## Review: before the suite is done
+
+Reread every file as its reviewer and fix what you find.
+
+- **Setup written twice:** extract to a fixture or helper with typed
+  parameters, never `any` (per Structure).
+- **A CSS selector, test id, or `browser.evaluate` read** where a role,
+  label, or text locator and matcher can observe the state (keeping
+  `expect.poll` for computed CSS or DOM values no matcher reads): use the
+  accessible locator and matcher.
+- **An assertion another row could satisfy:** scope it to the named row or
+  card (`toHaveText`, `toBeChecked`, `toHaveCount(0)`, per Structure).
+- **A rejection checked by its message or a count alone:** verify the
+  protected state per Structure (list-form `toHaveText` when order is
+  promised, sorted copies when order can vary).
+- **A persisted change checked only on the screen that made it:** add a
+  reload or reopen test (per Structure).
+- **An opaque value the app assigns** (order number, generated id,
+  timestamp): read it from the screen rather than guessing a formula; when
+  the requirement specifies a calculation, assert the expected literal from
+  the inputs.
+- **A test that needs another to run first, or changes records another
+  test reads:** give it its own records (per Structure).
+
 ## Registration
 
 ```ts
@@ -263,10 +330,12 @@ from the spec's directory. Run that spec after adding or moving it and
 confirm the runner collects and executes the intended test.
 
 - **Destructure the first parameter.** A test body, a hook, and a fixture
-  function name what they use as `async ({ app, screen }) => {}` (a
-  `test.each` or `test.for` body takes its row first and the fixtures in
-  the parameter after it); `async (fixtures) => {}`, `async (_, use)`, and
-  a rest property are `COLLECTION_ERROR`. A fixture that needs nothing takes `({}, use)`.
+  function name what they use as `async ({ app, screen }) => {}`. For
+  `test.each`, array rows spread into leading arguments only when every row
+  is an array (otherwise each row arrives whole); `test.for` always passes
+  each row whole, and fixtures always come after the row arguments.
+  `async (fixtures) => {}`, `async (_, use)`, and a rest property are
+  `COLLECTION_ERROR`. A fixture that needs nothing takes `({}, use)`.
 - **Fixtures run on demand.** A test sets up the fixtures it, its hooks,
   and those fixtures name. One that exists for its side effect takes
   `[fn, { auto: true }]`. Naming a fixture no target provides fails at
@@ -276,22 +345,34 @@ confirm the runner collects and executes the intended test.
   teardown with a `created` or `mutated` flag (or clean up only what this
   attempt wrote) so skipped or failed-before-mutation attempts never touch
   shared state.
-- **Route by tag, not by sniffing.** To split tests across same-platform
-  targets (desktop and mobile viewports), tag tests (`{ tags: [...] }`) and
-  run each target with `--target <name> --tag <tag>` rather than reading
-  `window.innerWidth` or `timeZone` in `beforeEach`, which boots every test
-  on every target and turns a misconfigured target into a green skip.
+- **Route by `targets`, not by sniffing.** To split tests across
+  same-platform targets (desktop and mobile viewports, two builds of one
+  app), name the targets on the test or `describe`
+  (`{ targets: ['desktop'] }`) rather than reading `window.innerWidth` or
+  `timeZone` in `beforeEach`, which boots every test on every target and
+  turns a misconfigured target into a green skip.
 - **Extend a built-in.** A fixture named like an existing one extends it
   (`app: async ({ app }, use) => { await app.open('/x'); await use(app); }`).
 - **Worker fixtures** (`[fn, { scope: 'worker' }]`, second type argument of
-  `extend`) are set up once per worker and target. Declare them in a module
-  the test files import, never in a test file, which reloads after a
-  failure.
+  `extend`) are set up once per worker and target. Put shared worker
+  fixtures in a module your test files import, especially on Bun, where
+  reloading a test file creates another instance of its fixtures. On Node.js,
+  keep fixture registration synchronous. A top-level `await` in the fixture
+  module or one of its dependencies can cause another setup on reload.
+  Await setup inside the fixture function. A Node.js reload keeps the
+  fixture's value, not the module's variables, so pass shared state to tests
+  through the value. ES module imports with different URL queries or
+  fragments get separate instances, unless an older e2e version in the same
+  process registered the loader first, or `test.extend` from an older
+  version, 0.25.0 or later, declares the fixture: then fixtures go by file
+  path and those imports can share one.
 - **Typing across targets:** `as const satisfies E2EConfig` on the config,
   then `base.extend<{}, {}, typeof config>()`. Passing `typeof config` also
   types the `services` fixture.
 
-Built-in fixtures: `app` and `screen` always; `agent` with a configured
+Built-in fixtures: `app` and `screen` always; `context`, which holds them
+and the test's other tabs or windows ("Popups, windows, and a second
+user"); `agent` with a configured
 model (else `MODEL_UNAVAILABLE`, topic `agent`); `request` for HTTP calls;
 `platform` (`web`, `ios`, `android`, or an engine's label); `services`, the
 values the config's services yield (topic `setup`); `browser` from
@@ -350,7 +431,8 @@ docs/reference/screen.mdx.
 
 ## expect
 
-`expect(locator)` polls up to `assertionTimeout` (5 s) or `{ timeout }`;
+`expect(locator)` polls up to `expect.timeout` (5 s; `assertionTimeout` before
+e2e 0.27.0) or `{ timeout }`;
 `.not` passes on the first read that satisfies the negation. `expect(value)`
 is synchronous. `toHaveText` compares the whole normalized text,
 `toContainText` a substring or RegExp. List forms:
@@ -364,6 +446,8 @@ await expect(browser).toHaveURL('/dashboard');   // relative to the base URL, or
 expect(order).toMatchObject({ id: expect.any(Number), lines: [{ sku: 'a' }] });
 expect(response).toBeOK();                                  // status 200-299
 const users = expect(await response.json()).toMatchSchema(z.array(User)); // any Standard Schema; typed output
+expect(() => parsePrice('abc')).toThrow(/not a price/);     // a string, RegExp, class, or error; none = any throw
+await expect(loadOrder(-1)).rejects.toThrow(NotFoundError); // resolves/rejects: every value matcher, awaited
 ```
 
 - `expect.poll(read)` re-reads a computed value until a value matcher
@@ -372,7 +456,11 @@ const users = expect(await response.json()).toMatchSchema(z.array(User)); // any
 - Screenshots: `await expect(screen).toHaveScreenshot('home.png')`. The
   first run writes the file and fails: look at it, commit it, rerun.
   Files are per target and OS, so write CI's from a CI job with `-u`
-  (docs/visual-testing.mdx).
+  (docs/visual-testing.mdx). On a machine with no files of its own,
+  `ignoreSnapshots: true` or `--ignore-snapshots` passes every call
+  without comparing. `{ clip: { x, y, width, height } }` compares
+  one rectangle, and on the web and Electron `{ fullPage: true }` the whole page;
+  `app.screenshot(label, options)` takes the same two.
 
 Every matcher and option: Full reference: docs/reference/expect.mdx.
 
@@ -383,13 +471,9 @@ Save sign-in state under a name in a setup test, and declare it with
 
 For a test of two users interacting, use distinct accounts in separate
 sessions. Restore the primary user's named session through `session`.
-For the second user, import `launch` from `@e2e-dev/core` and `web` from
-`@e2e-dev/web/engine`, call `launch(web(), options)` from the test with a
-fresh engine, then `host.newSession()`. `launch(web(), options)` starts a
-local default browser rather than reusing target provider options. Sign in
-with that user's test credentials and check the outcome on the screen of
-the user who should see it. See the [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test)
-for sign-in and cleanup.
+For the second user, call `context.create({ name, session })` and list that
+session in the test's `sessions` option ("Popups, windows, and a second
+user"). Check the outcome on the screen of the user who should see it.
 
 ```ts
 // tests/auth.setup.e2e.ts
@@ -495,12 +579,81 @@ describe('project settings', { session: 'admin' }, () => {
 
 Grow multi-screen tests one screen at a time locally with `--retries 0` (outside `CI` so the cache records), keeping titles and passing goal wording stable so confirmed `agent.act` steps replay while you finish the rest. Pass run-unique values to goal `params` via `unique(value)` (topic `agent`).
 
+## Popups, windows, and a second user
+
+`screen` and `app` stay on the first screen for the whole test: the first
+tab on the web, the first window on Electron and the desktop. They never
+follow a popup or a new window, so a `screen` query for something in one
+fails with `LOCATOR_NOT_FOUND` and a hint that points at `context`. Take
+the new screen from `context`:
+
+```ts
+test('pays in the popup', async ({ app, screen, context }) => {
+  await app.open('/cart');
+  const checkout = await context.waitForScreen(() => screen.getByRole('button', 'Pay').tap());
+  await checkout.getByRole('button', 'Confirm').tap(); // every screen query and action
+  await expect(screen.getByRole('status')).toHaveText('Paid'); // still the first tab
+});
+```
+
+- `context.waitForScreen(() => trigger)` returns the tab or window the
+  trigger opens; `context.screens({ title? })` lists the open ones, the
+  first being `screen`. Web and bidi only: `context.newScreen()` opens a
+  blank tab.
+- A screen is driven in the background, with no switching; only desktop
+  keyboard input, or `physicalInput`, brings its window to the front. It adds
+  `title()`, `isClosed()`, `isActive()`, `activate()`, `close()`; on web
+  also `url()`, `goto()`, `locator(css)`, `evaluate()`; on Electron `url()`,
+  `locator(css)`, `evaluate()`, `reload()`.
+- `screen.keyboard.type(text)` and `screen.keyboard.press(key)` send keys
+  to whatever has focus on that screen, on every engine.
+- The agent and the engine fixtures (`browser`, `electron`, `desktop`) act
+  on the active screen, which a popup does not become. Call
+  `popup.activate()` before an `agent.act` that works in it. The fixtures'
+  own tab and window methods (`browser.waitForPopup`, `electron.window`,
+  `desktop.windows`, and the like) are deprecated: use `context`.
+  `context.waitForScreen({ title })` waits for a screen the app opens on its
+  own.
+- A mobile target has one screen and none of these members. Its
+  `screen.keyboard.dismiss()` hides the on-screen keyboard.
+
+A second user in the same test is `context.create()`: a second browser
+context in the test's own browser (a second browser on bidi, a second app
+process on Electron), with its own cookies, `app`, `screen`, and `agent`.
+
+```ts
+test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] }, async ({ app, screen, context }) => {
+  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+  await app.open('/documents/42');
+  await reviewer.app.open('/documents/42');
+  await screen.getByLabel('Comment').fill('Ready for review');
+  await screen.getByRole('button', 'Post').tap();
+  await expect(reviewer.screen.getByText('Ready for review')).toBeVisible();
+});
+```
+
+- `session` names a saved session, and the test must list it in `sessions`
+  (or `session`), else `INVALID_CONFIG`. Without it the context starts
+  signed out. Electron saves no sessions.
+- `name` labels the context's steps and video in the report: 1 to 64
+  letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
+  never `default`, `video`, or `launch-<n>`.
+- It closes with the test, or earlier with `reviewer.close()`.
+- Web, bidi, and Electron only (`UNSUPPORTED_CAPABILITY` on mobile, desktop,
+  and a web target on `connect.reconnectEndpoint` or an attempt-scoped
+  provider). There, or for a user on another device, open a host with
+  `launch` from `@e2e-dev/core`: see the
+  [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test).
+
+Full reference: docs/reference/context.mdx.
+
 ## The browser fixture (browser only)
 
 Prefer `app` and `screen`; `browser` is for what only a browser has, and a
 portable suite declares `platforms: ['web']`. Page methods act on the one
-active tab. A tab the app opens (`target="_blank"`) opens in the
-background: `waitForPopup(() => trigger)` makes it active and returns it.
+active tab, which is the first tab unless a test activates another. For a
+tab the app opens (`target="_blank"`), see "Popups, windows, and a second
+user".
 
 - **Navigation:** `goto(path)`, `reload()`, `back()`, `url()`, `title()`,
   `waitForURL(glob | RegExp)`. `toHaveURL` compares a string exactly.
@@ -523,8 +676,9 @@ background: `waitForPopup(() => trigger)` makes it active and returns it.
 - **Identity:** `name` (`'chromium'`, `'firefox'`, or `'webkit'`; always
   `'chromium'` over CDP) and `version` are properties. Skip on a browser in
   the body: `test.skip(browser.name === 'firefox', 'reason')`.
-- `locator(css)` and `keyboard`/`mouse` are last resorts: prefer a
-  `screen` locator.
+- `locator(css, { within? })` and `keyboard`/`mouse` are last resorts:
+  prefer a `screen` locator. `within: row` runs the selector inside another
+  locator, like Playwright's `row.locator(css)`.
 
 Patterns use Playwright's glob grammar (`*` within one path segment, `**`
 across `/`); a relative one resolves against the base URL. In strings that

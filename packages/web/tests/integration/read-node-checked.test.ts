@@ -8,8 +8,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
@@ -101,7 +100,7 @@ describe('header scope with a shadowing form field', () => {
       <nav role="region article" aria-labeledby="alias-label"><header data-testid="alias-labelled-region">Item</header></nav>
       <nav role="none" aria-labeledby=""><header data-testid="alias-labelled-none">Item</header></nav>
       <ul><div role="region none" aria-labelledby="missing"><nav role="listitem"><header data-testid="behind-refused-region">Item</header></nav></div></ul>
-      <div id="closed-host"><header data-testid="slotted-in-closed-article">Item</header></div>
+      <div id="closed-host"><header data-testid="slotted-in-closed-article">Item</header><header slot="named" data-testid="named-in-closed-page">Item</header></div>
     `);
     await page.evaluate(() => {
       document.getElementById('list-host')!.attachShadow({ mode: 'open' }).innerHTML = '<ul><slot></slot></ul>';
@@ -110,7 +109,8 @@ describe('header scope with a shadowing form field', () => {
       // The web engine's init script records closed roots here; a bare page needs it set by hand.
       const host = document.getElementById('closed-host')!;
       const closed = host.attachShadow({ mode: 'closed' });
-      closed.innerHTML = '<article><slot></slot></article>';
+      // An SVG `slot` matches `querySelectorAll('slot')` but is no slot; the named slot is outside the article.
+      closed.innerHTML = '<svg><slot></slot></svg><article><slot></slot></article><slot name="named"></slot>';
       Reflect.set(globalThis, Symbol.for('e2e.closedShadowRoots'), new WeakMap([[host, closed]]));
     });
     const nodes = await captureByTestId();
@@ -131,6 +131,10 @@ describe('header scope with a shadowing form field', () => {
     expect(nodes.get('alias-labelled-none')?.role).not.toBe('banner');
     expect(nodes.get('behind-refused-region')?.role).not.toBe('banner');
     expect(nodes.get('slotted-in-closed-article')?.role).not.toBe('banner');
+    expect(nodes.get('named-in-closed-page')?.role).toBe('banner');
+    // A dropped node would pass every `not.toBe` above.
+    for (const id of ['slotted-behind-button', 'slotted-in-article', 'described-none', 'braille-none', 'unnamed-region', 'tabindex-digits',
+      'alias-labelled-none', 'behind-refused-region', 'slotted-in-closed-article']) expect(nodes.has(id), id).toBe(true);
   });
 
   it('reads a header in a form whose field is named parentElement without looping', async () => {

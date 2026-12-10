@@ -21,8 +21,7 @@ import {
   type ActionTarget,
 } from './support.ts';
 import type { ConnectionBudget } from './operation-budget.ts';
-import { readSemanticsFunction } from './in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from './read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { scrollToEdge } from './scroll-to.ts';
 
 /** How long a long press holds the button when the action names no duration. */
