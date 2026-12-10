@@ -70,6 +70,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    */
   interface DomMembers {
     readonly getAttribute: Element['getAttribute'] | undefined;
+    readonly getAttributeNS: Element['getAttributeNS'] | undefined;
     readonly hasAttribute: Element['hasAttribute'] | undefined;
     readonly matches: Element['matches'] | undefined;
     readonly tagName: (() => string) | undefined;
@@ -94,6 +95,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     };
     const members: DomMembers = {
       getAttribute: find('getAttribute')?.value as Element['getAttribute'] | undefined,
+      getAttributeNS: find('getAttributeNS')?.value as Element['getAttributeNS'] | undefined,
       hasAttribute: find('hasAttribute')?.value as Element['hasAttribute'] | undefined,
       matches: find('matches')?.value as Element['matches'] | undefined,
       tagName: find('tagName')?.get as (() => string) | undefined,
@@ -105,6 +107,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return members;
   };
   const attrOf = (el: Element, name: string): string | null => (membersOf(el)?.getAttribute ?? el.getAttribute).call(el, name);
+  const noNamespaceAttrOf = (el: Element, name: string): string | null =>
+    (membersOf(el)?.getAttributeNS ?? el.getAttributeNS).call(el, null, name);
   const hasAttrOf = (el: Element, name: string): boolean => (membersOf(el)?.hasAttribute ?? el.hasAttribute).call(el, name);
   const elementMatches = (el: Element, selector: string): boolean => (membersOf(el)?.matches ?? el.matches).call(el, selector);
   const rawTagOf = (el: Element): string => {
@@ -1626,12 +1630,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           for (const assigned of (slot as HTMLSlotElement).assignedElements()) slots.set(assigned, slot);
           continue;
         }
-        const name = attrOf(slot, 'name') ?? '';
+        const name = noNamespaceAttrOf(slot, 'name') ?? '';
         if (!slots.has(name)) slots.set(name, slot);
       }
       closedSlots.set(shadow, slots);
     }
-    return slots.get(manual ? el : (attrOf(el, 'slot') ?? '')) ?? null;
+    return slots.get(manual ? el : (noNamespaceAttrOf(el, 'slot') ?? '')) ?? null;
   };
 
   /** An element's parent in the flat tree: its slot, the tree parent, or the host at a shadow root. */
