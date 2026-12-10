@@ -44,6 +44,122 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     keep?: ReadonlySet<Element>;
   },
 ): SemanticResult<Mode, Registry> => {
+  /**
+   * Per-element memo for the facts several passes need. A tree walk asks for
+   * an element's role, name, and direct text from `isInteresting`, `describe`,
+   * and the empty-box test; each is a pure function of the element for the
+   * duration of one read, and `innerText` in particular forces layout.
+   */
+  const memoized = <T,>(compute: (el: Element) => T): ((el: Element) => T) => {
+    const cache = new Map<Element, T>();
+    return (el) => {
+      if (cache.has(el)) return cache.get(el) as T;
+      const value = compute(el);
+      cache.set(el, value);
+      return value;
+    };
+  };
+
+  /** An ARIA token attribute (`role` or a state) lowercased, as Chrome reads it; null when absent. */
+  const ariaToken = (el: Element, name: string): string | null =>
+    attrOf(el, name)?.replace(/[A-Z]+/g, (upper) => upper.toLowerCase()) ?? null;
+  /**
+   * Resolve DOM members from the base of the element's prototype chain.
+   * Form fields and overrides on custom elements can shadow these names,
+   * and a page can also delete its global `Element` or `Node`.
+   */
+  interface DomMembers {
+    readonly getAttribute: Element['getAttribute'] | undefined;
+    readonly hasAttribute: Element['hasAttribute'] | undefined;
+    readonly matches: Element['matches'] | undefined;
+    readonly tagName: (() => string) | undefined;
+    readonly parentElement: (() => Element | null) | undefined;
+    readonly assignedSlot: (() => HTMLSlotElement | null) | undefined;
+    readonly getRootNode: Node['getRootNode'] | undefined;
+  }
+  const membersByPrototype = new Map<object, DomMembers>();
+  // From `({}).constructor`, since a page can delete or replace `window.Object`.
+  const { getPrototypeOf, getOwnPropertyDescriptor } = ({}).constructor as ObjectConstructor;
+  const membersOf = (el: Element): DomMembers | undefined => {
+    const first: object | null = getPrototypeOf(el);
+    if (first === null) return undefined;
+    const cached = membersByPrototype.get(first);
+    if (cached !== undefined) return cached;
+    const find = (name: string): PropertyDescriptor | undefined => {
+      let member: PropertyDescriptor | undefined;
+      for (let proto = first, parent = getPrototypeOf(proto); parent !== null; proto = parent, parent = getPrototypeOf(parent)) {
+        member = getOwnPropertyDescriptor(proto, name) ?? member;
+      }
+      return member;
+    };
+    const members: DomMembers = {
+      getAttribute: find('getAttribute')?.value as Element['getAttribute'] | undefined,
+      hasAttribute: find('hasAttribute')?.value as Element['hasAttribute'] | undefined,
+      matches: find('matches')?.value as Element['matches'] | undefined,
+      tagName: find('tagName')?.get as (() => string) | undefined,
+      parentElement: find('parentElement')?.get as (() => Element | null) | undefined,
+      assignedSlot: find('assignedSlot')?.get as (() => HTMLSlotElement | null) | undefined,
+      getRootNode: find('getRootNode')?.value as Node['getRootNode'] | undefined,
+    };
+    membersByPrototype.set(first, members);
+    return members;
+  };
+  const attrOf = (el: Element, name: string): string | null => (membersOf(el)?.getAttribute ?? el.getAttribute).call(el, name);
+  const hasAttrOf = (el: Element, name: string): boolean => (membersOf(el)?.hasAttribute ?? el.hasAttribute).call(el, name);
+  const elementMatches = (el: Element, selector: string): boolean => (membersOf(el)?.matches ?? el.matches).call(el, selector);
+  const rawTagOf = (el: Element): string => {
+    const get = membersOf(el)?.tagName;
+    return get === undefined ? el.tagName : get.call(el);
+  };
+  const tagOf = (el: Element): string => rawTagOf(el).toLowerCase();
+  const rootOf = (el: Element): Node => (membersOf(el)?.getRootNode ?? el.getRootNode).call(el);
+  const parentOf = (el: Element): Element | null => {
+    const get = membersOf(el)?.parentElement;
+    return get === undefined ? el.parentElement : get.call(el);
+  };
+
+  /** The parent `aria-disabled` inherits across: the tree parent, or the host at a shadow root. */
+  const parentOrHostOf = (el: Element): Element | null => {
+    const parent = parentOf(el);
+    if (parent !== null) return parent;
+    const root = rootOf(el);
+    if (root.nodeType !== 11) return null;
+    const prototype: object | null = getPrototypeOf(root);
+    const host = prototype === null ? undefined : getOwnPropertyDescriptor(prototype, 'host')?.get;
+    return (host?.call(root) as Element | undefined) ?? null;
+  };
+
+  /**
+   * What the nearest `aria-disabled` on the element or above it says
+   * (WAI-ARIA: the state applies to every descendant), across shadow
+   * boundaries, `false` cutting the chain. Memoized so a subtree under one
+   * disabled ancestor costs one walk, not one per node.
+   */
+  const ariaDisabledInChain = memoized((el: Element): boolean => {
+    const attribute = ariaToken(el, 'aria-disabled');
+    if (attribute === 'true') return true;
+    if (attribute === 'false') return false;
+    const parent = parentOrHostOf(el);
+    return parent === null ? false : ariaDisabledInChain(parent);
+  });
+
+  /** A browser-native or explicit ARIA disabled state, before inheritance. */
+  const ownDisabled = (el: Element): boolean | undefined => {
+    if (elementMatches(el, ':disabled')) return true;
+    const state = ariaToken(el, 'aria-disabled');
+    if (state === 'true') return true;
+    if (state === 'false') return false;
+    return undefined;
+  };
+
+  // A selector calls this once per candidate. Most nodes have no inherited
+  // state, so read those without initializing the name, role and tree walkers.
+  if (options.mode.kind === 'disabled') {
+    const own = ownDisabled(element);
+    if (own !== undefined) return own as SemanticResult<Mode, Registry>;
+    if (!ariaDisabledInChain(element)) return false as SemanticResult<Mode, Registry>;
+  }
+
   const SKIP_TAGS = [
     'script',
     'style',
@@ -126,22 +242,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           rangeValue: true,
         };
 
-  /**
-   * Per-element memo for the facts several passes need. A tree walk asks for
-   * an element's role, name, and direct text from `isInteresting`, `describe`,
-   * and the empty-box test; each is a pure function of the element for the
-   * duration of one read, and `innerText` in particular forces layout.
-   */
-  const memoized = <T,>(compute: (el: Element) => T): ((el: Element) => T) => {
-    const cache = new Map<Element, T>();
-    return (el) => {
-      if (cache.has(el)) return cache.get(el) as T;
-      const value = compute(el);
-      cache.set(el, value);
-      return value;
-    };
-  };
-
   /** Concrete WAI-ARIA roles, excluding abstract roles that cannot label an element. */
   const ARIA_ROLES = [
     'alert', 'alertdialog', 'application', 'article', 'banner', 'blockquote', 'button', 'caption',
@@ -156,64 +256,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     'tablist', 'tabpanel', 'term', 'textbox', 'time', 'timer', 'toolbar', 'tooltip',
     'tree', 'treegrid', 'treeitem',
   ];
-  /** An ARIA token attribute (`role` or a state) lowercased, as Chrome reads it; null when absent. */
-  const ariaToken = (el: Element, name: string): string | null =>
-    attrOf(el, name)?.replace(/[A-Z]+/g, (upper) => upper.toLowerCase()) ?? null;
-  /**
-   * Resolve DOM members from the base of the element's prototype chain.
-   * Form fields and overrides on custom elements can shadow these names,
-   * and a page can also delete its global `Element` or `Node`.
-   */
-  interface DomMembers {
-    readonly getAttribute: Element['getAttribute'] | undefined;
-    readonly hasAttribute: Element['hasAttribute'] | undefined;
-    readonly matches: Element['matches'] | undefined;
-    readonly tagName: (() => string) | undefined;
-    readonly parentElement: (() => Element | null) | undefined;
-    readonly assignedSlot: (() => HTMLSlotElement | null) | undefined;
-    readonly getRootNode: Node['getRootNode'] | undefined;
-  }
-  const membersByPrototype = new Map<object, DomMembers>();
-  // From `({}).constructor`, since a page can delete or replace `window.Object`.
-  const { getPrototypeOf, getOwnPropertyDescriptor } = ({}).constructor as ObjectConstructor;
-  const membersOf = (el: Element): DomMembers | undefined => {
-    const first: object | null = getPrototypeOf(el);
-    if (first === null) return undefined;
-    const cached = membersByPrototype.get(first);
-    if (cached !== undefined) return cached;
-    const find = (name: string): PropertyDescriptor | undefined => {
-      let member: PropertyDescriptor | undefined;
-      for (let proto = first, parent = getPrototypeOf(proto); parent !== null; proto = parent, parent = getPrototypeOf(parent)) {
-        member = getOwnPropertyDescriptor(proto, name) ?? member;
-      }
-      return member;
-    };
-    const members: DomMembers = {
-      getAttribute: find('getAttribute')?.value as Element['getAttribute'] | undefined,
-      hasAttribute: find('hasAttribute')?.value as Element['hasAttribute'] | undefined,
-      matches: find('matches')?.value as Element['matches'] | undefined,
-      tagName: find('tagName')?.get as (() => string) | undefined,
-      parentElement: find('parentElement')?.get as (() => Element | null) | undefined,
-      assignedSlot: find('assignedSlot')?.get as (() => HTMLSlotElement | null) | undefined,
-      getRootNode: find('getRootNode')?.value as Node['getRootNode'] | undefined,
-    };
-    membersByPrototype.set(first, members);
-    return members;
-  };
-  const attrOf = (el: Element, name: string): string | null => (membersOf(el)?.getAttribute ?? el.getAttribute).call(el, name);
-  const hasAttrOf = (el: Element, name: string): boolean => (membersOf(el)?.hasAttribute ?? el.hasAttribute).call(el, name);
-  const elementMatches = (el: Element, selector: string): boolean => (membersOf(el)?.matches ?? el.matches).call(el, selector);
-  const rawTagOf = (el: Element): string => {
-    const get = membersOf(el)?.tagName;
-    return get === undefined ? el.tagName : get.call(el);
-  };
-  const tagOf = (el: Element): string => rawTagOf(el).toLowerCase();
-  const rootOf = (el: Element): Node => (membersOf(el)?.getRootNode ?? el.getRootNode).call(el);
-  const parentOf = (el: Element): Element | null => {
-    const get = membersOf(el)?.parentElement;
-    return get === undefined ? el.parentElement : get.call(el);
-  };
-
   /** ARIA uses the first recognized token, then native semantics if none is recognized. */
   const explicitRole = memoized((el: Element): string | null =>
     (ariaToken(el, 'role') ?? '').split(/[ \t\n\f\r]+/).find((role) => ARIA_ROLES.indexOf(role) !== -1) ?? null);
@@ -1869,31 +1911,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
   ];
 
-  /** The parent `aria-disabled` inherits across: the tree parent, or the host at a shadow root. */
-  const parentOrHostOf = (el: Element): Element | null => {
-    const parent = parentOf(el);
-    if (parent !== null) return parent;
-    const root = rootOf(el);
-    if (root.nodeType !== 11) return null;
-    const prototype: object | null = getPrototypeOf(root);
-    const host = prototype === null ? undefined : getOwnPropertyDescriptor(prototype, 'host')?.get;
-    return (host?.call(root) as Element | undefined) ?? null;
-  };
-
-  /**
-   * What the nearest `aria-disabled` on the element or above it says
-   * (WAI-ARIA: the state applies to every descendant), across shadow
-   * boundaries, `false` cutting the chain. Memoized so a subtree under one
-   * disabled ancestor costs one walk, not one per node.
-   */
-  const ariaDisabledInChain = memoized((el: Element): boolean => {
-    const attribute = ariaToken(el, 'aria-disabled');
-    if (attribute === 'true') return true;
-    if (attribute === 'false') return false;
-    const parent = parentOrHostOf(el);
-    return parent === null ? false : ariaDisabledInChain(parent);
-  });
-
   /**
    * The disabled state a person meets, not the attribute the element carries.
    * `:disabled` is the browser's answer for a form control: its own attribute,
@@ -1903,8 +1920,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * applies to, as Playwright reads it.
    */
   const isDisabled = (el: Element): boolean => {
-    if (elementMatches(el, ':disabled')) return true;
-    if (ariaToken(el, 'aria-disabled') === 'true') return true;
+    const own = ownDisabled(el);
+    if (own !== undefined) return own;
     const role = implicitRole(el);
     return role !== null && ARIA_DISABLED_ROLES.indexOf(role) !== -1 && ariaDisabledInChain(el);
   };
