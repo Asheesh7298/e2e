@@ -1626,12 +1626,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           for (const assigned of (slot as HTMLSlotElement).assignedElements()) slots.set(assigned, slot);
           continue;
         }
-        const name = slot.getAttributeNS(null, 'name') ?? '';
+        const name = attrOf(slot, 'name') ?? '';
         if (!slots.has(name)) slots.set(name, slot);
       }
       closedSlots.set(shadow, slots);
     }
-    return slots.get(manual ? el : (el.getAttributeNS(null, 'slot') ?? '')) ?? null;
+    return slots.get(manual ? el : (attrOf(el, 'slot') ?? '')) ?? null;
   };
 
   /** An element's parent in the flat tree: its slot, the tree parent, or the host at a shadow root. */

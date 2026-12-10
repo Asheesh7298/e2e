@@ -139,9 +139,6 @@ function escapedWords(text: string): string[] {
     .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
 }
 
-/** Landmarks whose scope Chrome and Playwright read differently; the reader, which follows Chrome, decides them. */
-const READER_SCOPED_ROLES: ReadonlySet<string> = new Set(['banner', 'contentinfo']);
-
 /**
  * The one table of query kinds: each declares its Playwright getter or its
  * CSS candidate set. An exact label query is the one kind whose candidates
@@ -168,12 +165,9 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
       const named = name === undefined
         ? options
         : { ...options, name: name.kind === 'regexp' ? patternToPw(name) : glyphTolerantName(name.value, name.exact) };
-      const readsAs = {
-        ...(READER_SCOPED_ROLES.has(query.value.value) ? { role: query.value.value } : {}),
-        ...(states.disabled === undefined ? {} : { disabled: states.disabled }),
-      };
-      if (Object.keys(readsAs).length === 0) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, named) };
-      const agrees = readsAsSelector({ ...readsAs, testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR });
+      const landmark = query.value.value === 'banner' || query.value.value === 'contentinfo' ? query.value.value : undefined;
+      if (landmark === undefined && states.disabled === undefined) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, named) };
+      const agrees = readsAsSelector(landmark, states.disabled);
       return { kind: 'playwright', locate: (roots) => roots.getByRole(role, named).locator(agrees) };
     }
     case 'label':

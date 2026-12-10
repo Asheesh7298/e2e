@@ -176,6 +176,31 @@ test('reads disabled through the DOM when a custom element overrides getAttribut
   await expect(screen.getByRole('button', { name: 'Broken', disabled: true }).getByText('Inner')).toHaveCount(1);
 });
 
+test('filters roles without asking the page to parse role or disabled options', async ({ app, browser, screen }) => {
+  await app.open('/');
+  await browser.evaluate(() => {
+    document.body.innerHTML = '<header aria-label="Top">Header</header><button>Go</button><button disabled>Stop</button>';
+    // The earlier e2e-read stage still reads a token from JSON for every located node.
+    const parse = JSON.parse;
+    JSON.parse = (text, reviver) => {
+      if (text.includes('"role":') || text.includes('"disabled":')) throw new Error('page JSON.parse');
+      return parse(text, reviver);
+    };
+  });
+  expect(await screen.getByRole('banner', { name: 'Top' }).count()).toBe(1);
+  expect(await screen.getByRole('button', { name: 'Go', disabled: false }).count()).toBe(1);
+  expect(await screen.getByRole('button', { name: 'Stop', disabled: true }).count()).toBe(1);
+});
+
+test('reads a slotted form whose field is named getAttributeNS', async ({ app, browser, screen }) => {
+  await app.open('/');
+  await browser.evaluate(() => {
+    document.body.innerHTML = '<div id="host"><form slot="named"><input name="getAttributeNS"><header aria-label="Site">Header</header></form></div>';
+    document.getElementById('host')!.attachShadow({ mode: 'closed' }).innerHTML = '<slot name="named"></slot>';
+  });
+  expect(await screen.getByRole('banner', { name: 'Site' }).count()).toBe(1);
+});
+
 test('walks to a shadow host for a context role', async ({ app, browser, screen }) => {
   await app.open('/');
   await browser.evaluate(() => {
@@ -219,7 +244,15 @@ describe('role queries and the reader', () => {
     const ordered = resultByTitle(outcome, 'a disabled filter keeps the matches and order of the query without it');
     expect(ordered.attempts.at(-1)?.error, JSON.stringify(ordered.attempts.at(-1)?.error)).toBeUndefined();
     expect(ordered.status).toBe('passed');
-    for (const title of ['reads a form whose field is named matches', 'survives form fields that shadow the reader', 'reads through a form whose fields shadow getAttribute, hasAttribute, and parentElement', 'reads disabled through the DOM when a custom element overrides getAttribute', 'walks to a shadow host for a context role']) {
+    for (const title of [
+      'reads a form whose field is named matches',
+      'survives form fields that shadow the reader',
+      'reads through a form whose fields shadow getAttribute, hasAttribute, and parentElement',
+      'reads disabled through the DOM when a custom element overrides getAttribute',
+      'filters roles without asking the page to parse role or disabled options',
+      'reads a slotted form whose field is named getAttributeNS',
+      'walks to a shadow host for a context role',
+    ]) {
       const form = resultByTitle(outcome, title);
       expect(form.attempts.at(-1)?.error, `${title}: ${JSON.stringify(form.attempts.at(-1)?.error)}`).toBeUndefined();
       expect(form.status, title).toBe('passed');

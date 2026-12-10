@@ -8,7 +8,6 @@ import type { Locator as PwLocator, Page } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import { applyPostSteps, frameSelectors, projectExpression as projectWith, type PostStep } from '../../src/locators.ts';
-import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { readsAsSelector } from '../../src/reads-as-selector.ts';
 
 /** A chain-recording stand-in for a Playwright locator. */
@@ -246,7 +245,7 @@ describe('projectExpression', () => {
     expect(chainOf(projectExpression(page, checkbox).locator)).toEqual([
       ROOTS,
       'role(checkbox,{"checked":true})',
-      `locator(${readsAsSelector({ disabled: false, testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR })})`,
+      `locator(${readsAsSelector(undefined, false)})`,
     ]);
   });
 
