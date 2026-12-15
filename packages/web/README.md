@@ -51,7 +51,8 @@ app options are `INVALID_CONFIG`. Browser options:
 `locale` and `timezoneId` (the language and time zone every attempt runs in,
 such as `de-DE` and `Europe/Berlin`), `colorScheme`, `reducedMotion`, and `forcedColors` (the
 `prefers-color-scheme`, `prefers-reduced-motion`, and `forced-colors` every
-page reports, from first paint; `context.emulateMedia` changes them in a test), `initScripts` (scripts every document
+page reports, from first paint, except for forced colors in Firefox tabs the
+app opens; `context.emulateMedia` changes them in a test), `initScripts` (scripts every document
 runs before the page's own), `webmcp` (`true` launches Chromium or Firefox with
 WebMCP on, for `context.webmcp`), and
 `connect` — attach to a remote browser over CDP instead of launching a local
