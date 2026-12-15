@@ -22,6 +22,7 @@ export type {
   BrowserRequest,
   WebWorkerData,
 } from './provider.ts';
+export type { ProviderRecordContext, ProviderRecording, ProviderRecordingResult, ProviderRecordingStopContext } from './provider-recording.ts';
 export { releaseEach } from './sweep.ts';
 export type { SweepOutcome } from './sweep.ts';
 export type { BrowserName, CdpTarget } from './browser-connection.ts';
@@ -45,6 +46,6 @@ export type {
 } from './browser.ts';
 export type { WebMcpTool } from './webmcp.ts';
 
-export type { FrameScreen, WebApp, WebContext, WebContextMembers, WebExtension, WebFixtures, WebScreen, WebScreenMembers } from './fixtures.ts';
+export type { FrameScreen, WebApp, WebContext, WebContextMembers, WebExtension, WebFixtures, WebKeyboard, WebMouse, WebScreen, WebScreenMembers, WebTypeOptions } from './fixtures.ts';
 export type { GotoOptions } from './page-members.ts';
 

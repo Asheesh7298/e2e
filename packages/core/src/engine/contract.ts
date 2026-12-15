@@ -31,10 +31,10 @@ export type SelectOption =
  * Names the first screen of a handle wherever a screen id goes
  * (`EngineCall.screenId`, `EngineScreens`): the one the app showed first
  * since the last launch, restart, or reset. A test's `screen` is pinned to
- * it. Once it has closed it stays closed, and a call that names it fails,
- * until the handle has no open screen and opens one again. It shares the
- * namespace of `EngineScreen.id` and is never one: no engine may give a
- * screen this id.
+ * it. Closing it never promotes another screen: a call that names it fails
+ * until the engine opens a replacement, which navigating the first screen
+ * may do even while other screens stay open. It shares the namespace of
+ * `EngineScreen.id` and is never one: no engine may give a screen this id.
  */
 export const FIRST_SCREEN = 'first';
 
@@ -299,7 +299,7 @@ export interface SemanticNode {
 /**
  * Viewport point in CSS pixels, origin at the top-left of the viewport: the
  * space `SemanticNode.rect` is in, and the space `Engine.performAt` dispatches in.
- * A point read off `ObservationPixels` is divided by its `scale` to get here.
+ * A point read off an observation's screenshot is divided by its scale to get here.
  */
 export interface ViewportPoint {
   readonly x: number;
@@ -332,18 +332,26 @@ export interface ViewportIntersection {
 /**
  * Masked viewport pixels captured for one observation revision.
  *
- * `width` and `height` MUST be the true dimensions of `data`, because they are
- * the space every coordinate read off the image refers to. `scale` relates that
- * space to the CSS pixels of `SemanticNode.rect`, which is the space actions
- * dispatch in: one image pixel is `1 / scale` CSS pixels.
+ * e2e reads the image's size off the PNG's header, so an engine reports only
+ * how the image relates to the CSS pixels of `SemanticNode.rect`, the space
+ * actions dispatch in. Bytes without a readable PNG header fail the observation.
  */
 export interface ObservationPixels {
   readonly data: Uint8Array;
   readonly mediaType: 'image/png';
-  readonly width: number;
-  readonly height: number;
-  /** Image pixels per CSS pixel; 1 for a CSS-scale capture. */
-  readonly scale: number;
+  /**
+   * How many logical units (CSS pixels on web, points on native) wide the
+   * image is: e2e divides the image's pixel width by it for the scale. Absent
+   * means the observation's viewport width, right for a capture of the
+   * viewport; a capture of a wider surface sets that surface's width.
+   */
+  readonly logicalWidth?: number;
+  /**
+   * Image pixels per logical unit, for an engine that knows the ratio rather
+   * than measuring it, such as a display's scale factor or 1 for a capture
+   * taken at 1:1 logical scale. When set, `logicalWidth` is not read.
+   */
+  readonly scale?: number;
   /**
    * How far the page is scrolled, in CSS pixels, on a capture of the whole
    * page (`EngineObserveOptions.fullPage`): where the viewport's top-left
@@ -409,6 +417,8 @@ export type LocatorAction =
       readonly kind: 'swipe';
       readonly direction: ScrollDirection;
       readonly momentum?: Momentum;
+      /** A further viewport swipe in the same scrollUntilVisible search, after a fresh check of the target. */
+      readonly continuation?: true;
     }
   | {
       /**
@@ -601,6 +611,7 @@ export const ENGINE_ERROR_CODES = [
   'CANCELLED',
   'UNSUPPORTED_CAPABILITY',
   'INVALID_STATE',
+  'APP_UNREACHABLE',
   'ENGINE_FAILURE',
 ] as const;
 

@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mobile } from '../../src/engine.ts';
-import { obj } from '@e2e-dev/core/engine';
 import type { SlotBinding } from '../../src/bindings.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
 
@@ -20,8 +19,8 @@ it.each([false, true])('keeps an explicit provider binding when ambient daemon s
     ...(remote ? { daemon: { baseUrl: 'https://leased.example', authToken: 'lease-token' } } : {}),
   };
   const engine = mobile({ platform: 'ios', device: 'leased-device' });
-  const worker = await engine.start({
-    app: { declared: obj({ bundleId: 'com.example.app' }) },
+  const worker = await engine.start!({
+    app: { declared: { bundleId: 'com.example.app' } },
     projectRoot: '/project',
     worker: { binding: { ...binding, session: 'e2e-lease-lease-1' }, session: 'e2e-lease-lease-1', runId: 'run', targetName: 'ios' },
     headed: false,

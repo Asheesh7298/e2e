@@ -1,6 +1,7 @@
 /** The engine errors this surface raises, and the translation of a protocol failure into them. */
 
-import { ConfigurationError, EngineError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
+import { EngineError, isE2EError, translateCallFailure } from '@e2e-dev/core/engine';
+import { unreachableReason } from '@e2e-dev/dom';
 import { BidiClosedError, BidiError } from './protocol/connection.ts';
 
 export function stale(message: string, cause?: unknown): EngineError {
@@ -90,14 +91,7 @@ export function frameGone(cause: unknown): boolean {
  * is `ACTION_MAY_HAVE_COMMITTED`, never something the harness retries.
  */
 export function translate(cause: unknown, label: string, committed: boolean): Error {
-  if (cause instanceof ConfigurationError || cause instanceof TestError || cause instanceof InfrastructureError) return cause;
-  if (cause instanceof EngineError) {
-    if (committed && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'CANCELLED' || cause.retryable)) {
-      return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: ${cause.message}; its input may have reached the app`, { retryable: false, cause });
-    }
-    return cause;
-  }
-  const message = cause instanceof Error ? cause.message : String(cause);
+  if (cause instanceof EngineError || isE2EError(cause)) return translateCallFailure(cause, label, committed);
   const kind = kindOf(cause);
   if (kind === 'gone') {
     if (committed) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the page changed while the input was sent`, { retryable: false, cause });
@@ -105,24 +99,16 @@ export function translate(cause: unknown, label: string, committed: boolean): Er
   }
   if (kind === 'closed') {
     if (committed) return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${label}: the tab closed while the input was sent`, { retryable: false, cause });
+    const message = cause instanceof Error ? cause.message : String(cause);
     return new EngineError('INVALID_STATE', `${label}: the tab closed (${message.split('\n')[0]})`, { retryable: false, cause });
   }
-  return new EngineError(committed ? 'ACTION_MAY_HAVE_COMMITTED' : 'ENGINE_FAILURE', `${label} failed: ${message.split('\n')[0]}`, { retryable: false, cause });
+  return translateCallFailure(cause, label, committed);
 }
 
-/** Navigation failures that mean nothing listens where the app should be, in the words the runner's hint reads. */
-const UNREACHABLE: readonly [RegExp, string][] = [
-  [/NS_ERROR_CONNECTION_REFUSED/, 'ERR_CONNECTION_REFUSED'],
-  [/NS_ERROR_UNKNOWN_HOST/, 'ERR_NAME_NOT_RESOLVED'],
-  [/NS_ERROR_NET_TIMEOUT/, 'ERR_CONNECTION_TIMED_OUT'],
-];
-
-/** A navigation failure with the browser's words for nothing listening said the way the runner's hint reads them. */
+/** Classifies browser connection failures as `APP_UNREACHABLE` so core attaches its recovery hint. */
 export function unreachable(cause: unknown): unknown {
-  if (!(cause instanceof Error)) return cause;
-  for (const [pattern, word] of UNREACHABLE) {
-    if (pattern.test(cause.message)) return new EngineError('ENGINE_FAILURE', `navigation failed: ${word} (${cause.message.split('\n')[0]})`, { retryable: false, cause });
-  }
+  const reason = unreachableReason(cause);
+  if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause });
   return cause;
 }
 

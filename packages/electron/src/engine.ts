@@ -11,16 +11,14 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
-  checkLaunchArguments as checkArgumentShape,
   ConfigurationError,
   defineEngine,
   EngineError,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
   rejectUnknownKeys,
-  type ResolvedLaunchArguments,
+  type Engine,
   type EngineAppDeclaration,
-  type EngineHandle,
   type EngineSessionHandle,
   type EngineValidateOptions,
   type EngineValidateResult,
@@ -37,13 +35,12 @@ import { ElectronSurface } from './surface.ts';
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface ElectronEngine extends EngineHandle<undefined, 'electron', ElectronExtension> {}
+export interface ElectronEngine extends Engine<undefined, 'electron', ElectronExtension> {}
 
 /**
- * Creates one Electron engine. A test launches the app with `app.open()`, on
- * an empty user-data directory of its context's own; `app.restart()`
- * relaunches it on the same data, `app.clearState()` on empty data, and every
- * context ends with its app quit. Each `context.create()` opens another app
+ * Each Electron context starts with an empty user-data directory.
+ * `app.open({ restart: true })` preserves it. `context.storage.clear()`
+ * quits the app and empties the directory. Each `context.create()` opens another app
  * process on a user-data directory of its own. Its windows are the screens
  * of a context, which the agent and a screen's `activate()` switch between:
  * `screen` stays on the first, whichever one is active.
@@ -127,13 +124,12 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     actions: ACTIONS,
     performAt: (point, action, call) => surface.performAt(point, action, call),
     pointerActions: { kinds: POINTER_ACTION_KINDS },
-    readStyle: (ref, properties, call) => surface.readStyle(ref, properties, call),
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
     info: () => Promise.resolve(surface.info()),
-    // No `navigate`: an Electron app loads its own pages, so the runner serves `app.open()` with `restart`, a fresh launch.
     back: (call) => surface.back(call),
-    restart: (call) => surface.restart(call),
+    openApp: (options, call) => surface.openApp(options, call),
     reset: (call) => surface.reset(call),
+    closeApp: (call) => surface.closeApp(call),
     flush: (call) => surface.flush(call),
     keyboard: {
       type: ({ text, replace }, call) => surface.typeText(text, { replace: replace === true }, call),
@@ -151,7 +147,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
       startVideo: (call) => surface.startVideo(call),
       stopVideo: () => surface.stopVideo(),
     },
-    extend: (step, screen) => electronExtension(surface, step, screen),
+    extend: (step) => electronExtension(surface, step),
     dispose: (disposeOptions) => surface.dispose(disposeOptions),
   };
 }
@@ -183,10 +179,12 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions,
   rejectUnknownKeys('app', app, APP_KEYS);
   const { appPath } = app;
   if (appPath !== undefined && (typeof appPath !== 'string' || appPath.trim() === '')) throw new ConfigurationError('INVALID_CONFIG', 'app.appPath must be a path, the app\'s directory or main script');
-  const launchArguments = checkArgumentShape('app.launchArguments', app['launchArguments']);
+  const launchArguments = app['launchArguments'];
   if (launchArguments !== undefined && !isArgumentList(launchArguments)) {
     throw new ConfigurationError('INVALID_CONFIG', 'app.launchArguments must be a list of strings on an electron() target');
   }
+  const nul = launchArguments?.findIndex((argument) => argument.includes('\u0000')) ?? -1;
+  if (nul !== -1) throw new ConfigurationError('INVALID_CONFIG', `app.launchArguments item ${nul} holds a NUL character`);
   checkLaunchArguments(launchArguments);
   if (appPath === undefined && executablePath === undefined) {
     throw new ConfigurationError(
@@ -200,8 +198,8 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions,
 }
 
 /** Launch arguments as a list, the one form Electron's command line takes. */
-function isArgumentList(launchArguments: ResolvedLaunchArguments): launchArguments is readonly string[] {
-  return Array.isArray(launchArguments);
+function isArgumentList(launchArguments: unknown): launchArguments is readonly string[] {
+  return Array.isArray(launchArguments) && launchArguments.findIndex((argument) => typeof argument !== 'string') === -1;
 }
 
 /** This package's published version, read through require resolution. */

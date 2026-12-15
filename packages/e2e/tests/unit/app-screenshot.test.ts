@@ -1,5 +1,5 @@
 /**
- * `app.screenshot()` checks its label and options before it captures, cuts a
+ * `screen.screenshot()` checks its label and options before it captures, cuts a
  * clip of the viewport from the engine's screenshot at its own pixel density
  * on any engine, and hands a full page, clipped or not, to the engine, which
  * refuses one it cannot take.
@@ -13,7 +13,7 @@ import { EngineError, type EngineScreenshotOptions } from '@e2e-dev/core/lib/eng
 import { encodeSync } from '@swc/anyfiles-image';
 import { decodePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { cutScreenshotFile } from '@e2e-dev/core/lib/internal/screenshot-region';
-import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from '@e2e-dev/core/lib/run/app-screenshot';
+import { captureAppScreenshot, parseAppScreenshotCall } from '@e2e-dev/core/lib/run/app-screenshot';
 import { screenOver } from '../helpers/screen-over.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 
@@ -100,12 +100,10 @@ describe('parseAppScreenshotCall', () => {
     expect(thrown).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(message) });
   });
 
-  it('labels the step with what part of the screen it keeps', () => {
-    expect(describeAppScreenshot({ label: undefined, region: { fullPage: false, clip: undefined } })).toBe('');
-    expect(describeAppScreenshot({ label: 'home', region: { fullPage: true, clip: { x: 0, y: 10, width: 20, height: 30 } } })).toBe(
-      'home, full page, clip { x: 0, y: 10, width: 20, height: 30 }',
-    );
+  it('names screen.screenshot in option errors', () => {
+    expect(() => parseAppScreenshotCall({ path: 'a.png' }, undefined)).toThrow(/^screen\.screenshot\(\)/);
   });
+
 });
 
 describe('captureAppScreenshot', () => {
@@ -177,7 +175,7 @@ describe('cutting a screenshot', () => {
     const original = pngOf(screenImage(2, { x: 10, y: 10, width: 20, height: 10 }));
     writeFileSync(file, original);
     const controller = new AbortController();
-    const cut = cutScreenshotFile(file, VIEWPORT.width, { x: 10, y: 10, width: 20, height: 10 }, 'app.screenshot()', controller.signal);
+    const cut = cutScreenshotFile(file, VIEWPORT.width, { x: 10, y: 10, width: 20, height: 10 }, 'screen.screenshot()', controller.signal);
     controller.abort(new Error('cancelled'));
     await expect(cut).rejects.toThrow('cancelled');
     expect(Buffer.compare(readFileSync(file), original)).toBe(0);

@@ -4,11 +4,18 @@
  * below must stay necessary.
  */
 
-import { launch } from '../../src/core/launch.ts';
-import { defineEngine, type EngineCall, type EngineHandle } from '../../src/engine/index.ts';
+import { launch, type App, type Context } from '../../src/core/index.ts';
+import { defineEngine, type Engine, type EngineCall, type EngineExtension } from '../../src/engine/index.ts';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assertType = <T extends true>(): T | undefined => undefined;
+
+type InstallExtension = EngineExtension<{}, {}, {}, {}, false, App & { install(): Promise<void> }>;
+// @ts-expect-error An engine advertising install must supply it.
+const incomplete: InstallExtension = { app: {} };
+// @ts-expect-error An engine advertising install cannot omit the app extension.
+const missing: InstallExtension = {};
+void [incomplete, missing];
 
 interface Lease {
   readonly endpoint: string;
@@ -34,7 +41,7 @@ const prepared = defineEngine({
     };
   },
 });
-assertType<Equal<typeof prepared, EngineHandle<Lease, 'web', { context: { pageName: () => string } }>>>();
+assertType<Equal<typeof prepared, Engine<Lease, 'web', { context: { pageName: () => string } }>>>();
 
 // `prepare` omitted: there is no worker entry to read.
 const bare = defineEngine({
@@ -43,13 +50,13 @@ const bare = defineEngine({
   platform: 'ios',
   async start({ worker }) {
     assertType<Equal<typeof worker, undefined>>();
-    return { open: async () => ({ restart: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
+    return { open: async () => ({ openApp: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
   },
 });
-assertType<Equal<typeof bare, EngineHandle<undefined, 'ios'>>>();
+assertType<Equal<typeof bare, Engine<undefined, 'ios'>>>();
 
-// Any engine is an erased `EngineHandle`, as a target's `engine` holds it.
-const erased: readonly EngineHandle[] = [prepared, bare];
+// Any engine is an erased `Engine`, as a target's `engine` holds it.
+const erased: readonly Engine[] = [prepared, bare];
 void erased;
 
 const browserEngine = defineEngine({
@@ -65,25 +72,36 @@ const browserEngine = defineEngine({
   }),
 });
 
-// `launch` types a session's `context` with the members the engine adds, flat, its platform, and its metadata.
+// `launch` types the context it opens with the members the engine adds, flat, its platform, and its metadata.
 export async function launched(): Promise<void> {
-  const host = await launch(prepared);
-  const session = await host.newSession();
-  assertType<Equal<ReturnType<typeof session.context.pageName>, string>>();
-  assertType<Equal<typeof session.context.platform, 'web'>>();
+  const context = await launch(prepared);
+  assertType<Equal<typeof context, Context<typeof prepared>>>();
+  const plain: Context = context;
+  await plain.create({ storage: await plain.storage.get() });
+  // @ts-expect-error a program has no saved test session
+  await plain.create({ name: 'reviewer', session: 'signed-in' });
+  // @ts-expect-error a program runs without a target
+  void plain.target;
+  assertType<Equal<ReturnType<typeof context.pageName>, string>>();
+  assertType<Equal<typeof context.platform, 'web'>>();
   // @ts-expect-error: the engine adds no such member
-  session.context.missing();
-  // @ts-expect-error: only a deprecated alias name is on the session too
-  void session.pageName;
-  const aliased = await (await launch(browserEngine)).newSession();
-  assertType<Equal<ReturnType<typeof aliased.context.title>, string>>();
-  assertType<Equal<typeof aliased.context.metadata.browser, string>>();
-  // `browser` is a deprecated alias the engine keeps: on the session, not on `context`.
-  assertType<Equal<ReturnType<typeof aliased.browser.title>, string>>();
-  // @ts-expect-error: the alias is a top-level fixture only
-  void aliased.context.browser;
-  // @ts-expect-error: `other` is no alias name, so it is on `context` alone
-  void aliased.other;
+  context.missing();
+  const sibling = await context.create();
+  assertType<Equal<ReturnType<typeof sibling.pageName>, string>>();
+  const aliased = await launch(browserEngine);
+  assertType<Equal<ReturnType<typeof aliased.title>, string>>();
+  assertType<Equal<typeof aliased.metadata.browser, string>>();
+  // @ts-expect-error: a deprecated alias is a test fixture only, never on a launched context
+  void aliased.browser;
+  // @ts-expect-error: a launched context has no test-only name
+  void aliased.name;
+  await aliased.app.open();
+  // @ts-expect-error: restart is an option on app.open()
+  await aliased.app.restart();
+  await aliased.screen.navigate('/');
+  await aliased.storage.clear();
+  await aliased.app.close();
+  await aliased.close();
 }
 
 defineEngine({

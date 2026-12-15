@@ -6,13 +6,12 @@
  */
 
 import type { Page } from 'playwright-core';
-import { EngineError, raceAbort, type EngineCall } from '@e2e-dev/core/engine';
+import { callAborted, EngineError, raceAbort, type EngineCall } from '@e2e-dev/core/engine';
 import type { AttemptSession, AttemptTab } from './attempt-session.ts';
-import { connectionAbort } from './operation-budget.ts';
 import type { RefRegistry } from './refs.ts';
 
 /** What a call with no open page fails with. */
-export const NO_PAGE_OPEN = 'no app page is open; call app.open() or context.goto() first';
+export const NO_PAGE_OPEN = 'no app page is open; call app.open() or screen.navigate() first';
 
 /** What a navigation asks of the tab it goes to: `openPage` opens the attempt's page when no tab is open. */
 export interface OpenPage {
@@ -54,7 +53,7 @@ export class TabTarget {
    */
   checkpoint(signal: AbortSignal, label: string): () => void {
     return () => {
-      if (signal.aborted) throw connectionAbort(signal, label);
+      if (signal.aborted) throw callAborted(signal, label);
       this.check();
     };
   }

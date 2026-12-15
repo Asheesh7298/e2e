@@ -180,7 +180,7 @@ describe('web engine lifecycle', () => {
     expect(engine.name).toBe('web');
     await withHandle(engine, app, async (handle) => {
       const { actions, pointerActions } = handle;
-      const members = ['back', 'flush', 'info', 'locate', 'measureViewportIntersection', 'navigate', 'observe', 'perform', 'performAt', 'readStyle', 'reset', 'resize', 'restart'] as const;
+      const members = ['back', 'closeApp', 'flush', 'info', 'locate', 'measureViewportIntersection', 'navigate', 'observe', 'perform', 'performAt', 'openApp', 'reset', 'resize'] as const;
       expect(members.filter((member) => typeof handle[member] !== 'function')).toEqual([]);
       const hooks = (group: object | undefined) => Object.entries(group ?? {}).filter(([, value]) => typeof value === 'function').map(([name]) => name).toSorted();
       expect(hooks(handle.artifacts)).toEqual(['screenshot', 'startVideo', 'stopVideo']);
@@ -914,20 +914,101 @@ describe('web engine lifecycle', () => {
       await handle.navigate({ url: `${app.url}/state` }, operation());
       expect(await token()).toBe('abc');
 
-      // A restart keeps the persisted state and shows nothing until the harness reopens the app.
-      await handle.restart(operation());
-      expect(surfaceOf(engine)!.page().url()).toBe('about:blank');
-      expect((await handle.observe({}, operation())).location).toBe('about:blank');
+      // A restart keeps the persisted state and opens the app URL.
+      await handle.openApp({ restart: true }, operation());
+      expect((await handle.observe({}, operation())).location).toBe(`${app.url}/`);
       await handle.navigate({ url: `${app.url}/state` }, operation());
       expect(await token()).toBe('abc');
 
       await expect(
         handle.storage!.set({ data: new Blob([JSON.stringify({ format: 'playwright-storage-state', version: 1, state: '/etc/passwd' })]) }, operation()),
-      ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      await expect(handle.storage!.set({ data: new Blob(['not json']) }, operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     });
   });
 
-  it('renders at deviceScaleFactor: app.screenshot() is at device pixels, the observation at CSS pixels', async () => {
+  it('refuses a malformed cookie, origin, or IndexedDB database before it replaces the live context', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const malformed = (state: object) => ({ data: new Blob([JSON.stringify({ format: 'playwright-storage-state', version: 1, state })]) });
+      for (const state of [
+        { cookies: [null], origins: [] },
+        { cookies: [{ name: 'a', value: 'b', domain: 'localhost' }], origins: [] },
+        { cookies: [], origins: [{ origin: 'http://localhost', localStorage: [null] }] },
+        { cookies: [], origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [{}] }] },
+        { cookies: [], origins: [{ origin: 'https://example.com', localStorage: [], indexedDB: [{ name: 'db', version: 1, stores: [{ name: 's', autoIncrement: false, records: [null], indexes: [] }] }] }] },
+      ]) {
+        await expect(handle.storage!.set(malformed(state), operation())).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      }
+      // The refused write left the context as it was: its storage still reads, and the app still shows what it set.
+      expect(JSON.parse(await (await handle.storage!.get(operation())).data.text())).toMatchObject({ format: 'playwright-storage-state', version: 1 });
+      await handle.navigate({ url: `${app.url}/state` }, operation());
+      const [heading] = await handle.locate(byRole('heading'), operation());
+      expect(heading?.name).toBe('kept');
+    });
+  });
+
+  it('keeps the live page, cookies and storage when Chromium rejects a restore', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = surfaceOf(engine)!.page();
+      await page.evaluate(() => {
+        document.cookie = 'user=alice';
+        sessionStorage.setItem('draft', 'unsaved');
+      });
+      const saved = await handle.storage!.get(operation());
+      const origin = { origin: app.url, localStorage: [] };
+      const cookie = { name: 'user', value: 'private-value', domain: 'localhost', path: '/' };
+      for (const state of [
+        { cookies: [], origins: [{ ...origin, indexedDB: [{ name: 'private-value', version: 0, stores: [] }] }] },
+        { cookies: [], origins: [{ ...origin, opfs: [{}] }] },
+        { cookies: [{ ...cookie, expires: -5 }], origins: [] },
+        { cookies: [cookie], origins: [{ origin: 'invalid-private-value', localStorage: [] }] },
+      ]) {
+        const data = new Blob([JSON.stringify({ format: 'playwright-storage-state', version: 1, state })]);
+        const restore = handle.storage!.set({ data }, operation());
+        await expect(restore).rejects.toMatchObject({
+          name: 'ConfigurationError', code: 'SESSION_INVALID', message: expect.not.stringContaining('private-value'),
+        });
+        await expect(restore).rejects.not.toHaveProperty('cause');
+        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(await page.evaluate(() => [document.cookie, localStorage.getItem('token'), sessionStorage.getItem('draft')]))
+          .toEqual(['user=alice', 'kept', 'unsaved']);
+        expect(await (await handle.storage!.get(operation())).data.text()).toBe(await saved.data.text());
+        expect(page.context().browser()!.contexts()).toEqual([page.context()]);
+      }
+      await handle.storage!.set(saved, operation());
+      expect(page.isClosed()).toBe(true);
+    });
+  });
+
+  it('keeps the page usable when the provider refuses a second context and still allows reset', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = surfaceOf(engine)!.page();
+      const browser = page.context().browser()!;
+      const open = browser.newContext.bind(browser);
+      const limited = vi.spyOn(browser, 'newContext').mockImplementation(async (options) => {
+        if (browser.contexts().length > 0) throw new Error('context limit');
+        return open(options);
+      });
+      try {
+        const saved = await handle.storage!.get(operation());
+        await expect(handle.storage!.set(saved, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(await page.evaluate(() => localStorage.getItem('token'))).toBe('kept');
+        await handle.reset(operation());
+        expect(page.isClosed()).toBe(true);
+      } finally {
+        limited.mockRestore();
+      }
+    });
+  });
+
+  it('renders at deviceScaleFactor: screen.screenshot() is at device pixels, the observation at CSS pixels', async () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/form` }, operation());
@@ -937,7 +1018,8 @@ describe('web engine lifecycle', () => {
 
       const snapshot = await handle.observe({ pixels: true }, operation());
       expect(snapshot.viewport).toEqual({ width: 400, height: 300 });
-      expect(snapshot.pixels).toMatchObject({ width: 400, height: 300, scale: 1 });
+      expect(snapshot.pixels).toEqual({ data: expect.any(Uint8Array), mediaType: 'image/png' });
+      expect(decodePng(snapshot.pixels!.data)).toMatchObject({ width: 400, height: 300 });
     });
   });
 
@@ -1029,16 +1111,15 @@ describe('web engine lifecycle', () => {
         await handle.perform(textbox!.ref, { kind: 'fill', value: 'recorded', sensitive: false }, operation());
         await handle.artifacts.screenshot({}, operation());
         await paint.settle(surfaceOf(engine)!.page());
-        // A restart closes the page and opens another, blank until the harness
-        // reopens the app: the recording continues in a second segment.
-        await handle.restart(operation());
+        // A restart opens a new page and the recording continues in a second segment.
+        await handle.openApp({ restart: true }, operation());
         expect(surfaceOf(engine)!.page()).not.toBe(page);
-        expect(surfaceOf(engine)!.page().url()).toBe('about:blank');
+        expect(surfaceOf(engine)!.page().url()).toBe(`${app.url}/`);
         await handle.navigate({ url: `${app.url}/form` }, operation());
         await paint.settle(surfaceOf(engine)!.page());
         // A state reset recreates the context; the recording continues in a third.
         await handle.reset(operation());
-        expect(surfaceOf(engine)!.page().url()).toBe('about:blank');
+        expect(surfaceOf(engine)!.context().pages()).toHaveLength(0);
         await handle.navigate({ url: `${app.url}/` }, operation());
         await paint.settle(surfaceOf(engine)!.page());
         const segments = videoFiles(await handle.artifacts.stopVideo!(operation()));
@@ -1117,12 +1198,11 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('opens the handle page when the video starts', async () => {
+  it('waits for a navigation to attach video to the first page', async () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.artifacts.startVideo!(operation());
-      // The page exists before any navigation: the recording owns its screencast.
-      expect(surfaceOf(engine)!.page().url()).toBe('about:blank');
+      expect(surfaceOf(engine)!.context().pages()).toHaveLength(0);
       await handle.navigate({ url: `${app.url}/` }, operation());
       const segments = videoFiles(await handle.artifacts.stopVideo!(operation()));
       const file = path.join(handle.dir, 'video.webm');

@@ -8,7 +8,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { EngineApp, EngineCall, ResolvedLaunchArguments } from '@e2e-dev/core/engine';
+import type { EngineApp, EngineCall } from '@e2e-dev/core/engine';
+import { vi } from 'vitest';
+import type { ResolvedLaunchArguments } from '../../src/launch-arguments.ts';
 import { resolveOptions, type DesktopPlatform } from '../../src/options.ts';
 import { DesktopSurface } from '../../src/surface.ts';
 import { fakeDriver, killSpawned, type FakeDriver, type Scenario } from './fake-driver.ts';
@@ -76,7 +78,7 @@ export async function startedSurface(scenario: Scenario | FakeDriver = {}, { opt
 export async function launched(scenario: Scenario | FakeDriver = {}, launch: Launch = {}) {
   const { openTimeoutMs = 10_000, observe = true } = launch;
   const { surface, fake, logs } = await startedSurface(scenario, launch);
-  await surface.restart({ ...operation(), timeoutMs: openTimeoutMs });
+  await surface.openApp({ ...operation(), timeoutMs: openTimeoutMs }, true);
   const nodes = observe ? await surface.observe(operation(), undefined).then((observed) => [observed.root, ...(observed.root.children ?? [])]) : [];
   const byTestId = (value: string) => {
     const node = nodes.find((candidate) => candidate.testId === value);
@@ -84,6 +86,30 @@ export async function launched(scenario: Scenario | FakeDriver = {}, launch: Lau
     return node.ref;
   };
   return { surface, fake, byTestId, logs };
+}
+
+/** Puts the test on a fake clock; `afterEach(() => vi.useRealTimers())` puts it back. `setImmediate` stays real, as `onFakeClock` yields on it. */
+export function useFakeClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+}
+
+/**
+ * Runs `run` on the fake clock `useFakeClock` installed, so a launch wait of
+ * seconds takes milliseconds. The clock jumps to the next timer only after a
+ * turn of the real event loop, and the launch holds no timer while it
+ * writes its state files, so no budget runs down during real I/O.
+ */
+export async function onFakeClock<T>(run: () => Promise<T>): Promise<T> {
+  const result = run();
+  const settled = result.then(
+    () => true,
+    () => true,
+  );
+  const turn = () => new Promise<false>((resolve) => setImmediate(() => resolve(false)));
+  while (!(await Promise.race([settled, turn()]))) {
+    if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+  }
+  return result;
 }
 
 /** The arguments of the newest call of a method. */

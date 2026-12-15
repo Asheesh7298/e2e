@@ -9,8 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { EngineError, stopProviderRecording, type VideoSegment } from '@e2e-dev/core/engine';
-import { connectionAbort } from './operation-budget.ts';
+import { callAborted, EngineError, type VideoSegment } from '@e2e-dev/core/engine';
+import { stopProviderRecording } from './provider-recording.ts';
 import type { LeaseRecording } from './provider.ts';
 import type { AttemptVideo } from './video.ts';
 
@@ -18,8 +18,6 @@ import type { AttemptVideo } from './video.ts';
 const LATE_STOP_MS = 10_000;
 
 export class ProviderVideo implements AttemptVideo {
-  /** The recording covers the browser, so no page starts a segment of its own. */
-  readonly isArmed = false;
   private started: LeaseRecording | undefined;
   /** The stop in flight, shared: a close that retries while a timed-out stop is still running waits for it instead of stopping twice. */
   private stopping: Promise<readonly VideoSegment[]> | undefined;
@@ -37,14 +35,14 @@ export class ProviderVideo implements AttemptVideo {
    * once and never kept, and never replaces the handle of a recording
    * started after it.
    */
-  async arm(_page: Page, signal: AbortSignal): Promise<void> {
+  async arm(_page: Page | null, signal: AbortSignal): Promise<void> {
     const started = await this.record(signal);
     if (!signal.aborted && !this.abandoned) {
       this.started = started;
       return;
     }
     await this.discard(started);
-    throw signal.aborted ? connectionAbort(signal, 'video') : new EngineError('INVALID_STATE', 'the video started after its handle closed', { retryable: false });
+    throw signal.aborted ? callAborted(signal, 'video') : new EngineError('INVALID_STATE', 'the video started after its handle closed', { retryable: false });
   }
 
   /** Pages come and go under one recording of the browser. */

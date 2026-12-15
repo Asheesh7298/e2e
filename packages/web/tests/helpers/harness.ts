@@ -7,7 +7,7 @@
 
 import {
   EngineError,
-  stepTimeout,
+  TestError,
   type EngineApp,
   type EngineCall,
   type EngineEvent,
@@ -22,6 +22,12 @@ import type { WebWorkerData } from '../../src/provider.ts';
 import { urlResolver } from '../../src/page-members.ts';
 import { PlaywrightSurface } from '../../src/surface.ts';
 import { WebWorker } from '../../src/worker.ts';
+
+/** A step's own numeric `timeout`, as core reads it: 0 is no limit, and a negative or non-finite one is refused. */
+function stepTimeout(timeout: number, api: string): number {
+  if (!Number.isFinite(timeout) || timeout < 0) throw new TestError('INVALID_ARGUMENT', `${api} timeout must be a finite number of milliseconds, 0 or more; got ${String(timeout)}`);
+  return timeout === 0 ? Number.POSITIVE_INFINITY : timeout;
+}
 
 /** A call with `timeoutMs` and no deadline of its own, as an engine method receives it. */
 export function call(overrides: Partial<EngineCall> = {}): EngineCall {
@@ -59,9 +65,9 @@ export async function startWorker(
   options: WebOptions | WebEngine = {},
   start: Partial<EngineStartOptions<WebWorkerData>> = {},
 ): Promise<StartedWorker> {
-  const engine = 'start' in options ? options : web(options);
+  const engine = 'name' in options ? options : web(options);
   const notices: string[] = [];
-  const worker = await engine.start({
+  const worker = await engine.start!({
     app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
@@ -112,7 +118,7 @@ export interface StepTimeouts {
 
 /**
  * A step builder as core's: each step resolves its budget the way core does
- * (`action` by default, `assertion`, `test`, a number, 0 for none, `false`
+ * (`action` by default, `assertion`, `test` or `lifecycle`, a number, 0 for none, `false`
  * for the test's), capped by the test's, aborts its call with a timeout
  * reason at that budget, and records itself in `steps`, with the budget it
  * declared.
@@ -130,8 +136,8 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
       budget =
         declared === undefined || declared === 'action' ? action
         : declared === 'assertion' ? assertion
-        : declared === 'test' || declared === false ? test
-        : stepTimeout(declared, options.name) ?? action;
+        : declared === 'test' || declared === 'lifecycle' || declared === 'navigation' || declared === false ? test
+        : stepTimeout(declared, options.name);
     } catch (cause) {
       return Promise.reject(cause);
     }

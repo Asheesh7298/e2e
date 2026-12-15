@@ -51,7 +51,7 @@ test('two users drive the app', { session: 'author', sessions: ['reviewer'] }, a
   const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
   globalThis.contextCreateFacts = { name: reviewer.name, target: reviewer.target, own: context.name };
   await app.open();
-  await reviewer.app.open('/review');
+  await reviewer.screen.navigate('/review');
   await screen.getByRole('button', 'Increment').tap();
   await expect(reviewer.screen.getByRole('status', 'Count')).toHaveText('0');
   await reviewer.screen.getByRole('button', 'Increment').tap();
@@ -63,12 +63,12 @@ test('two users drive the app', { session: 'author', sessions: ['reviewer'] }, a
 test('closes a context early and names another like it', async ({ app, context }) => {
   await app.open();
   const guest = await context.create({ name: 'guest' });
-  await guest.app.open('/first');
+  await guest.screen.navigate('/first');
   await guest.close();
   await guest.close();
-  const after = await refusal(guest.app.open('/after-close'));
+  const after = await refusal(guest.screen.navigate('/after-close'));
   const again = await context.create({ name: 'guest' });
-  await again.app.open('/second');
+  await again.screen.navigate('/second');
   globalThis.contextCreateClosed = { after };
 });
 
@@ -76,27 +76,29 @@ test('makes a sibling from a made context', async ({ app, context }) => {
   await app.open();
   const second = await context.create({ name: 'second' });
   const third = await second.create({ name: 'third' });
-  await third.app.open('/third');
-  await second.app.open('/second');
+  await third.screen.navigate('/third');
+  await second.screen.navigate('/second');
 });
 
 test('refuses what create() cannot make', { sessions: ['reviewer'] }, async ({ app, context }) => {
   await app.open();
   const open = await context.create({ name: 'open' });
   globalThis.contextCreateRefused = {
-    none: await refusal(context.create()),
-    unnamed: await refusal(context.create({})),
+    named: (await context.create({ name: 'Context-1' })).name,
+    unnamed: [(await context.create()).name, (await context.create({})).name].join(),
     blank: await refusal(context.create({ name: '' })),
     path: await refusal(context.create({ name: '../up' })),
     own: await refusal(context.create({ name: 'default' })),
     ownCase: await refusal(context.create({ name: 'Default' })),
-    launch: await refusal(context.create({ name: 'launch-1' })),
     twice: await refusal(context.create({ name: 'open' })),
     otherCase: await refusal(context.create({ name: 'OPEN' })),
-    launchCase: await refusal(context.create({ name: 'Launch-2' })),
     video: await refusal(context.create({ name: 'Video' })),
     part: await refusal(context.create({ name: 'guest-part2' })),
     extra: await refusal(context.create({ name: 'other', sesion: 'reviewer' })),
+    both: await refusal(context.create({ name: 'other', session: 'reviewer', storage: new Blob() })),
+    badStorage: await refusal(context.create({ name: 'other', storage: 'wrong' })),
+    badSignal: await refusal(context.create({ name: 'other', signal: {} })),
+    cancelled: await refusal(context.create({ name: 'other', signal: AbortSignal.abort() })),
     unlisted: await refusal(context.create({ name: 'other', session: 'stranger' })),
     closeOwn: await refusal(context.close()),
     fromMade: await refusal(open.create({ name: 'open' })),
@@ -106,7 +108,7 @@ test('refuses what create() cannot make', { sessions: ['reviewer'] }, async ({ a
 test('both users ask the agent the same thing', async ({ app, agent, screen, context }) => {
   const reviewer = await context.create({ name: 'reviewer' });
   await app.open();
-  await reviewer.app.open();
+  await reviewer.screen.navigate('/');
   await agent.act('increment the counter');
   await reviewer.agent.act('increment the counter');
   await reviewer.agent.act('increment the counter');
@@ -117,7 +119,7 @@ test('both users ask the agent the same thing', async ({ app, agent, screen, con
 test('fails on the made context', async ({ app, context }) => {
   await app.open();
   const reviewer = await context.create({ name: 'reviewer' });
-  await reviewer.app.open();
+  await reviewer.screen.navigate('/');
   await reviewer.screen.getByRole('button', 'Never there').tap();
 });
 
@@ -133,7 +135,7 @@ describe('a hook', () => {
 
   test('uses the context its hook made', async ({ app }) => {
     await app.open();
-    await globalThis.contextCreateFromHook.app.open('/from-the-hook');
+    await globalThis.contextCreateFromHook.screen.navigate('/from-the-hook');
   });
 });
 `;
@@ -226,7 +228,7 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
     expect(attempt.steps.map((step) => [step.actor, step.api, step.status])).toEqual([
       [undefined, 'app.open', 'passed'],
-      ['reviewer', 'app.open', 'passed'],
+      ['reviewer', 'screen.navigate', 'passed'],
       [undefined, 'locator.tap', 'passed'],
       ['reviewer', 'expect.toHaveText', 'passed'],
       ['reviewer', 'locator.tap', 'passed'],
@@ -256,6 +258,13 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(fake.restoredStates).toHaveLength(2);
   });
 
+  it('opens each handle under an attempt id: the test\'s own its attempt\'s, a made context\'s one of its own', () => {
+    const ids = fake.opens.map((open) => open.attemptId);
+    expect(ids).toEqual(ids.map(() => expect.any(String)));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain(attemptOf('two users drive the app').id);
+  });
+
   it('keeps the made context\'s video among the test\'s artifacts, under its name', () => {
     const videos = attemptOf('two users drive the app').artifacts.filter((artifact) => artifact.kind === 'video');
     expect(videos.map((video) => video.actor)).toEqual([undefined, 'reviewer']);
@@ -281,26 +290,27 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   it('makes a sibling of the test from a made context', () => {
     const attempt = attemptOf('makes a sibling from a made context');
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
-    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, '/'], ['third', '/third'], ['second', '/second']]);
+    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, ''], ['third', '/third'], ['second', '/second']]);
   });
 
   it('refuses a bad name, a name taken, a session the test does not list, and closing the default context', () => {
-    expect(attemptOf('refuses what create() cannot make').status).toBe('passed');
+    expect(attemptOf('refuses what create() cannot make').status, JSON.stringify(attemptOf('refuses what create() cannot make').error)).toBe('passed');
     const refused = globals.contextCreateRefused!;
-    expect(refused['none']).toMatch(/^INVALID_ARGUMENT: context\.create\(\) takes \{ name \}/);
-    for (const key of ['unnamed', 'blank', 'path']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT: context\.create\(\) needs a name/);
+    expect(refused['named']).toBe('Context-1');
+    expect(refused['unnamed']).toBe('context-2,context-3');
+    for (const key of ['blank', 'path']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT: context\.create\(\) needs a name/);
     expect(refused['own']).toMatch(/^INVALID_ARGUMENT: .*"default": that is the test's own/);
     expect(refused['ownCase']).toMatch(/^INVALID_ARGUMENT: .*"Default": that is the test's own/);
-    expect(refused['launch']).toMatch(/^INVALID_ARGUMENT: .*"launch-1"/);
     expect(refused['twice']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     // Two names that differ only in case would share a video file and a screenshot name.
     expect(refused['otherCase']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "OPEN".*case does not tell two names apart/);
-    expect(refused['launchCase']).toMatch(/^INVALID_ARGUMENT: .*"Launch-2": a session opened with launch\(\) is called that/);
     expect(refused['video']).toMatch(/^INVALID_ARGUMENT: .*"Video": the test's own video is called that/);
     // A later part of a video is `<key>~part<n>`, which no name can be.
     expect(refused['part']).toBe('made');
     expect(refused['fromMade']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     expect(refused['extra']).toMatch(/^INVALID_ARGUMENT: .*sesion/);
+    for (const key of ['both', 'badStorage', 'badSignal']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT:/);
+    expect(refused['cancelled']).toMatch(/^CANCELLED:/);
     expect(refused['unlisted']).toMatch(/^INVALID_CONFIG: .*session: "stranger".*does not list.*add sessions: \["stranger"\] to the test's options/s);
     expect(refused['closeOwn']).toMatch(/^INVALID_ARGUMENT: context\.close\(\) closes a context that context\.create\(\) made/);
   });
@@ -321,7 +331,7 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   it('gives a test the context its beforeEach made', () => {
     const attempt = attemptOf('uses the context its hook made');
     expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
-    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, '/'], ['from-hook', '/from-the-hook']]);
+    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, ''], ['from-hook', '/from-the-hook']]);
   });
 
   it('runs the made context\'s agent with the test\'s agent, and records each context\'s steps apart', () => {
@@ -351,25 +361,25 @@ const OWN_CHECKS = `import { test, expect } from 'e2e';
 
 test('only the made context checks what its agent did', async ({ context }) => {
   const reviewer = await context.create({ name: 'reviewer' });
-  await reviewer.app.open();
+  await reviewer.screen.navigate('/');
   await reviewer.agent.act('increment the counter');
   await expect(reviewer.screen.getByRole('status', 'Count')).toHaveText('1');
 });
 
 test('nothing checks what the made context\\'s agent did', async ({ context }) => {
   const reviewer = await context.create({ name: 'reviewer' });
-  await reviewer.app.open();
+  await reviewer.screen.navigate('/');
   await reviewer.agent.act('increment the counter');
 });
 
 test('makes a context again under a closed one\\'s name', async ({ context }) => {
   const first = await context.create({ name: 'Guest' });
-  await first.app.open();
+  await first.screen.navigate('/');
   await first.agent.act('increment the counter');
   await expect(first.screen.getByRole('status', 'Count')).toHaveText('1');
   await first.close();
   const again = await context.create({ name: 'guest' });
-  await again.app.open();
+  await again.screen.navigate('/');
   await again.agent.act('increment the counter');
   await expect(again.screen.getByRole('status', 'Count')).toHaveText('1');
 });
@@ -409,6 +419,34 @@ describe('a made context\'s own checks, and a name taken again', { timeout: 60_0
     expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['Guest', 'Guest.webm'], ['guest', 'guest~2.webm']]);
   });
 });
+
+it('restores a storage Blob on a test context and observes its cancellation signal', async () => {
+  const fake = createFakeEngine({ storage: true, scene });
+  const suite = `import { test } from 'e2e';
+
+test('restores a blob', async ({ context }) => {
+  const controller = new AbortController();
+  const other = await context.create({ name: 'guest', storage: new Blob(['signed-in']), signal: controller.signal });
+  await other.app.open();
+  controller.abort();
+  try {
+    await other.screen.navigate('/after-abort');
+  } catch (cause) {
+    if (cause.code === 'CANCELLED') return;
+    throw cause;
+  }
+  throw new Error('navigation still ran');
+});
+`;
+  const { outcome, project } = await runProject({ 'tests/one.e2e.ts': suite }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'restores a blob').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(await fake.restoredStates[0]?.data.text()).toBe('signed-in');
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
 
 const CANCELLED = `import { test } from 'e2e';
 
@@ -453,7 +491,7 @@ const DOWNLOADS = `import { test } from 'e2e';
 
 test('keeps what the made context downloaded', async ({ context }) => {
   const other = await context.create({ name: 'other' });
-  await other.app.open();
+  await other.screen.navigate('/');
   globalThis.emitContextDownload();
   await other.close();
 });
@@ -497,14 +535,14 @@ const RECORDED = `import { test } from 'e2e';
 test('records a span in a made context', { video: 'off' }, async ({ app, context }) => {
   await app.open();
   const guest = await context.create({ name: 'guest' });
-  await guest.app.open('/guest');
-  await guest.app.startRecording({ name: 'checkout' });
-  await guest.app.stopRecording();
+  await guest.screen.navigate('/guest');
+  await guest.screen.startRecording({ name: 'checkout' });
+  await guest.screen.stopRecording();
   await guest.close();
 });
 `;
 
-describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
+describe('screen.startRecording in a made context', { timeout: 60_000 }, () => {
   it('keeps the recording among the test\'s artifacts after the context closed, with the test\'s video off', async () => {
     const fake = createFakeEngine({ video: true, scene });
     const { outcome, project } = await runProject({ 'tests/one.e2e.ts': RECORDED }, { config: engineConfig(fake.engine) });
@@ -514,7 +552,7 @@ describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
       const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
       expect(videos.map((video) => [video.actor, video.path?.split('/').slice(-2).join('/')])).toEqual([['guest', 'recordings/guest-001-checkout.webm']]);
       expect(existsSync(path.join(project.dir, '.e2e', 'results', videos[0]!.path!))).toBe(true);
-      const stopped = attempt.steps.find((step) => step.api === 'app.stopRecording');
+      const stopped = attempt.steps.find((step) => step.api === 'screen.stopRecording');
       expect(stopped?.artifacts).toEqual([videos[0]!.id]);
     } finally {
       project.cleanup();
@@ -535,7 +573,7 @@ describe('app.startRecording in a made context', { timeout: 60_000 }, () => {
       const [link] = videos;
       expect(link).toMatchObject({ mediaType: 'video/mp4', redaction: 'incomplete' });
       expect(link!.startedAt).toBe(videos[1]!.startedAt);
-      const stopped = attempt.steps.find((step) => step.api === 'app.stopRecording');
+      const stopped = attempt.steps.find((step) => step.api === 'screen.stopRecording');
       expect(stopped?.actor).toBe('guest');
       expect(stopped?.artifacts).toEqual(videos.map((video) => video.id));
       expect(link!.producer).toEqual({ kind: 'step', stepId: stopped!.id });
@@ -556,7 +594,7 @@ test('makes a context again after its first opening failed', async ({ context })
     globalThis.contextCreateRetried = cause.message;
     alice = await context.create({ name: 'alice' });
   }
-  await alice.app.open();
+  await alice.screen.navigate('/');
   await alice.agent.act('increment the counter');
   await expect(alice.screen.getByRole('status', 'Count')).toHaveText('1');
 });
@@ -587,8 +625,6 @@ describe('a create() made again after it failed to open', { timeout: 60_000 }, (
 });
 
 const NEVER_AWAITED = `import { test } from 'e2e';
-import { launch } from '@e2e-dev/core';
-import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
 // Long enough for the opening to have failed while the body still runs.
 const later = () => new Promise((resolve) => setTimeout(resolve, 300));
@@ -596,19 +632,6 @@ const later = () => new Promise((resolve) => setTimeout(resolve, 300));
 test('never awaits a context that fails to open', async ({ app, context }) => {
   await app.open();
   context.create({ name: 'late' });
-  await later();
-});
-
-test('never awaits a host that fails to launch', async ({ app }) => {
-  await app.open();
-  launch(createFakeEngine({ onStart: () => { throw new Error('the second browser did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
-  await later();
-});
-
-test('never awaits a session that fails to open', async ({ app }) => {
-  await app.open();
-  const host = await launch(createFakeEngine({ onOpen: () => { throw new Error('the second session did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
-  host.newSession();
   await later();
 });
 `;
@@ -629,8 +652,6 @@ describe('an opening the test never awaited, which rejects while the test runs',
         return [attempt.status, attempt.error?.message];
       };
       expect(failed('never awaits a context that fails to open')).toEqual(['failed', expect.stringContaining('the context did not start')]);
-      expect(failed('never awaits a host that fails to launch')).toEqual(['failed', expect.stringContaining('the second browser did not start')]);
-      expect(failed('never awaits a session that fails to open')).toEqual(['failed', expect.stringContaining('the second session did not start')]);
     } finally {
       project.cleanup();
     }
@@ -667,17 +688,17 @@ describe('a test that lists a session whose setup failed', { timeout: 60_000 }, 
 
 const SCREENSHOTS = `import { test, expect } from 'e2e';
 
-test('Both users see the counter', async ({ app, screen, context }) => {
+test('Both users see the counter', async ({ screen, context }) => {
   const reviewer = await context.create({ name: 'Reviewer' });
-  await app.open('/');
-  await reviewer.app.open('/');
+  await screen.navigate('/');
+  await reviewer.screen.navigate('/');
   await expect(screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot('reviewer-home.png', { timeout: 1000 });
   await reviewer.close();
   const again = await context.create({ name: 'reviewer' });
-  await again.app.open('/');
+  await again.screen.navigate('/');
   await expect(again.screen).toHaveScreenshot({ timeout: 1000 });
 });
 `;
@@ -686,7 +707,7 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
   it('keeps its screenshots beside the test file, the unnamed ones under the context\'s name', async () => {
     const [width, height] = [1280, 720];
     const data = new Uint8Array(encodeSync({ width, height, data: new Uint8Array(width * height * 4).fill(255) }, { format: 'png' }));
-    const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', width, height, scale: 1 } }) });
+    const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', scale: 1 } }) });
     const { outcome, project } = await runProject(
       { 'tests/shots.e2e.ts': SCREENSHOTS },
       { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] }, runOptions: { updateSnapshots: true } },

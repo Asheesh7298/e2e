@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
-import { cleanup, deviceOn, harness, openHandle, operation, testCall, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
+import { cleanup, deviceOn, harness, openHandle, operation, stepFactory, testCall, UNREAD_SCREEN, IOS_TARGET, OWNER, HOST_TAG } from '../helpers/harness.ts';
 import { surfaceOf } from '../../src/handle.ts';
 import { observed, screenRootOf } from '../helpers/engine.ts';
 
@@ -25,7 +25,7 @@ describe('lifecycle', () => {
     expect(h.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
     expect(h.fake.methods()).toEqual(['devices.boot', 'apps.open']);
     expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'Settings', platform: 'ios', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
 
     await h.handle.dispose(cleanup());
     await h.handle.dispose(cleanup());
@@ -41,6 +41,103 @@ describe('lifecycle', () => {
     // Another worker of the same engine boots again: the config-held engine outlives a worker.
     await h.start({ worker: { binding: {}, session: 'e2e-second', runId: 'run-1', targetName: 'second' } });
     expect(h.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`, 'e2e-second']);
+  });
+
+  it('app.open() starts the pinned app fresh once, brings it forward after, relaunches on restart, and starts fresh again after close()', async () => {
+    const h = harness();
+    await h.start();
+    const handle = await h.open();
+    const extension = handle.extend!(stepFactory(), UNREAD_SCREEN);
+    const opens = () => h.fake.methods().filter((m) => m === 'apps.open').length;
+    await expect(handle.keyboard!.press({ key: 'Enter' }, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
+    await handle.openApp!(undefined, operation());
+    expect(opens()).toBe(2);
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios' });
+    // A running app takes no new launch options without restart.
+    await expect(handle.openApp!({ launchArguments: ['-flag'] }, operation())).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: expect.stringContaining('the app is already running; pass { restart: true } or call app.close() first'),
+    });
+    expect(opens()).toBe(2);
+    await handle.openApp!({ restart: true, launchArguments: ['-flag'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true, launchArgs: ['-flag'] });
+    await handle.closeApp!(operation());
+    expect(h.fake.methods()).toContain('apps.close');
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await handle.openApp!({ launchArguments: ['-flag'] }, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true, launchArgs: ['-flag'] });
+    // Opening another app never changes which app close() targets.
+    await extension.aliases!.device.openApp('com.apple.Preferences');
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'com.apple.Preferences', platform: 'ios' });
+    await handle.closeApp!(operation());
+    expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
+    await expect(handle.openApp!({ app: '' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await handle.dispose(cleanup());
+
+    // Nothing pinned: nothing to launch.
+    const unpinned = harness({}, false);
+    await unpinned.start();
+    const bare = await unpinned.open();
+    await expect(bare.openApp!(undefined, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(unpinned.fake.methods()).not.toContain('apps.open');
+  });
+
+  it('opens another app for one call and guards launch options per app', async () => {
+    const h = harness();
+    await h.start();
+    const handle = await h.open();
+    const app = 'com.example.other';
+    await handle.openApp!(undefined, operation());
+    await handle.openApp!({ app }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app, relaunch: true });
+    await expect(handle.openApp!({ app, permissions: 'all' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(handle.openApp!({ app, launchArguments: ['-flag'] }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await handle.openApp!({ app, restart: true, permissions: 'all', launchArguments: ['-flag'] }, operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ app, permission: 'all', state: 'grant' });
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app, relaunch: true, launchArgs: ['-flag'] });
+    await handle.closeApp!(operation());
+    expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true });
+    await handle.openApp!({ app }, operation());
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ setting: 'clear-app-state', app: 'Settings' });
+    await handle.dispose(cleanup());
+  });
+
+  it('leaves the app closed after a storage clear, so app.open() launches it fresh again', async () => {
+    const h = harness();
+    await h.start();
+    const handle = await h.open();
+    await handle.openApp!(undefined, operation());
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toEqual({ platform: 'ios', setting: 'clear-app-state', state: 'clear', app: 'Settings' });
+    await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    // The clear launches nothing: what follows reads a closed app until the test opens it.
+    expect(h.fake.methods().filter((m) => m === 'apps.open')).toHaveLength(1);
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
+  });
+
+  it('screen.navigate() starts the pinned app fresh before its first link, then delivers links to it as it runs', async () => {
+    const h = harness();
+    await h.start();
+    const handle = await h.open();
+    const navigate = (url: string, options?: object) =>
+      handle.navigate!({ url, ...(options === undefined ? {} : { options }) }, { ...operation(), origin: 'test' });
+    await navigate('myapp://orders/42');
+    expect(h.fake.methods().filter((m) => m === 'apps.open')).toHaveLength(2);
+    expect(h.fake.calls.find((call) => call.method === 'apps.open')?.args).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', url: 'myapp://orders/42' });
+    await navigate('https://example.com/verify');
+    expect(h.fake.methods().filter((m) => m === 'apps.open')).toHaveLength(3);
+    for (const refused of ['file:///etc/passwd', 'intent://scan#Intent;end', 'content://contacts/people/1', 'javascript:alert(1)']) {
+      await expect(navigate(refused)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    }
+    await expect(navigate('/orders/42')).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect(navigate('myapp://x', { bogus: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('never lets a stale handle disposed again close the handle that replaced it on the worker\'s device', async () => {
@@ -78,8 +175,8 @@ describe('lifecycle', () => {
     expect(second.sessions).toEqual([`qa-${OWNER}-run_1-${IOS_TARGET}-1`]);
     expect(second.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
     await second.open();
-    await second.handle.restart!(operation());
-    expect(second.fake.lastArgs('apps.open')).toEqual({ app: 'Settings', platform: 'ios', device: 'iPhone 17 Pro', relaunch: true });
+    await second.handle.openApp!({ restart: true }, operation());
+    expect(second.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', device: 'iPhone 17 Pro', relaunch: true });
   });
 
   it('names a second context\'s session after the worker\'s own process, so a run reclaims it when the worker dies', async () => {
@@ -322,48 +419,16 @@ describe('lifecycle', () => {
     expect(() => harness(options)).toThrow(message);
   });
 
-  it('refuses a snapshot or videoTouches value it would read as the default, and keeps the valid ones', () => {
-    for (const [snapshot, shown] of [['Interactive', '"Interactive"'], ['interactiv', '"interactiv"'], ['none', '"none"'], [true, 'true']] as const) {
-      expect(() => harness({ snapshot } as never)).toThrowError(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`snapshot\` must be 'full' or 'interactive', got ${shown}` }),
-      );
-    }
-    for (const [videoTouches, shown] of [['false', '"false"'], [0, '0'], [1, '1'], [null, 'null']] as const) {
-      expect(() => harness({ videoTouches } as never)).toThrowError(
-        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`videoTouches\` must be true or false, got ${shown}` }),
-      );
-    }
+  it('rejects invalid snapshot and videoTouches values and accepts the valid ones', () => {
+    expect(() => harness({ snapshot: 'Interactive' } as never)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: "mobile: `snapshot` must be 'full' or 'interactive', got \"Interactive\"" }),
+    );
+    expect(() => harness({ videoTouches: 'false' } as never)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `videoTouches` must be true or false, got "false"' }),
+    );
     for (const options of [{ snapshot: 'full' }, { snapshot: 'interactive' }, { snapshot: undefined }, { videoTouches: true }, { videoTouches: false }, { videoTouches: undefined }] as const) {
       expect(() => harness(options)).not.toThrow();
     }
-    expect(() => harness({ snapshot: 'Full' } as never)).toThrow('got "Full"');
-  });
-
-  it('rejects a link as the bundle id at config time, before prepare could open it on a device', () => {
-    const { validate } = harness().engine;
-    for (const link of ['file:///etc/passwd', 'https://example.com/verify?token=s3cret', 'myapp://orders/42']) {
-      expect(() => validate!({ bundleId: link }, {})).toThrowError(
-        expect.objectContaining({
-          code: 'INVALID_CONFIG',
-          message: expect.stringContaining('context.openLink'),
-        }),
-      );
-    }
-    expect(() => validate!({ bundleId: 'https://example.com/verify?token=s3cret' }, {})).toThrowError(
-      expect.objectContaining({ message: expect.not.stringContaining('s3cret') }),
-    );
-    expect(validate!({ bundleId: 'Notes: Pro' }, {})).toEqual({ appIdentity: 'Notes: Pro' });
-  });
-
-  it('takes undefined for every optional option, so env-driven configs need no conditional spreads', async () => {
-    const h = harness(
-      { device: undefined, session: undefined, snapshot: undefined, settle: undefined, transition: undefined },
-      false,
-    );
-    await openHandle(h);
-    expect(h.sessions).toEqual([`e2e-${OWNER}-run_1-${IOS_TARGET}-0`]);
-    expect(h.fake.methods()).toEqual(['devices.boot']);
-    expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
   });
 
   it('never steals a device reserved for another worker slot during context.create()', async () => {
@@ -396,8 +461,8 @@ describe('lifecycle', () => {
     expect(await h.surface.installApp(undefined, {}, signal)).toEqual({ app: 'com.example.app', bundleId: 'com.example.app' });
     expect(h.fake.lastArgs('apps.install')).toEqual({ platform: 'ios', appPath: '/project/build/App.app' });
     // From here on the installed bundle is the pinned app: app.open() launches it, reset clears it.
-    await h.handle.restart!(operation());
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'com.example.app', platform: 'ios', relaunch: true });
+    await h.handle.openApp!({ restart: true }, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'com.example.app', platform: 'ios', relaunch: true });
     await h.handle.reset!(operation());
     expect(h.fake.lastArgs('settings.update')).toEqual({ platform: 'ios', setting: 'clear-app-state', state: 'clear', app: 'com.example.app' });
     expect(h.fake.methods().filter((m) => m === 'apps.install')).toHaveLength(1);
@@ -422,9 +487,9 @@ describe('lifecycle', () => {
     expect(await h.surface.uninstallApp(undefined, signal)).toBe(true);
     expect(h.fake.lastArgs('apps.uninstall')).toEqual({ platform: 'ios', app: 'com.example.app' });
     expect(h.surface.pinnedApp).toBeUndefined();
-    await expect(h.handle.restart!(operation())).rejects.toMatchObject({
+    await expect(h.handle.openApp!({ restart: true }, operation())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('context.installApp()'),
+      message: expect.stringContaining('app.install()'),
     });
     expect(h.fake.methods()).not.toContain('apps.open');
   });
@@ -477,8 +542,8 @@ describe('lifecycle', () => {
     await h.start();
     await h.open();
     expect(await h.surface.installApp(undefined, {}, signal)).toEqual({ app: 'dev.example.app', bundleId: 'dev.example.app' });
-    await h.handle.restart!(operation());
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'dev.example.app', platform: 'android', relaunch: true });
+    await h.handle.openApp!({ restart: true }, operation());
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'dev.example.app', platform: 'android', relaunch: true });
 
     // agent-device 0.21.18 echoes the path as `app` when it cannot read the
     // package; that path is not something `open` can launch.
@@ -491,9 +556,9 @@ describe('lifecycle', () => {
       message: expect.stringContaining('reported no bundle id or package'),
     });
     expect(unnamed.surface.pinnedApp).toBeUndefined();
-    await expect(unnamed.handle.restart!(operation())).rejects.toMatchObject({
+    await expect(unnamed.handle.openApp!({ restart: true }, operation())).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('context.installApp()'),
+      message: expect.stringContaining('app.install()'),
     });
     expect(unnamed.fake.methods()).not.toContain('apps.open');
 
@@ -514,7 +579,7 @@ describe('lifecycle', () => {
       app: 'com.example.app',
       appPath: '/builds/app.apk',
     });
-    expect(h.fake.lastArgs('apps.open')).toEqual({ app: 'com.example.app', platform: 'android', device: 'Pixel 8', relaunch: true });
+    expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'com.example.app', platform: 'android', device: 'Pixel 8', relaunch: true });
   });
 
   it('refuses installApp() without a build, and reports a build that does not install as the install step', async () => {

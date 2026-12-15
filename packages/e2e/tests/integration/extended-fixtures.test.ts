@@ -218,13 +218,13 @@ const test = base.extend<{ guard: void }>({
   guard: [async ({}, use) => { await use(); }, { auto: true }],
 });
 
-test('times out', { timeout: 300 }, async ({ app }) => {
+test('times out', { timeout: 300 }, async ({ screen }) => {
   await new Promise<void>((resolve) => process.once('e2e-late-body-release', resolve));
-  await app.open('/late').catch(() => undefined);
+  await screen.navigate('/late').catch(() => undefined);
   process.emit('e2e-late-body-finished');
 });
-test('next test', async ({ app }) => {
-  await app.open('/next');
+test('next test', async ({ screen }) => {
+  await screen.navigate('/next');
   const finished = new Promise<void>((resolve) => process.once('e2e-late-body-finished', resolve));
   process.emit('e2e-late-body-release');
   await finished;
@@ -236,10 +236,9 @@ test('next test', async ({ app }) => {
       const abandoned = resultByTitle(outcome, 'times out');
       expect(abandoned.status).toBe('timed-out');
       expect(resultByTitle(outcome, 'next test').status).toBe('passed');
-      // The teardown's budget was the last one the attempt entered, and it never aborted.
-      // The abandoned attempt ran first, on the first handle the engine opened.
+      // The abandoned attempt's session is already closed once the next test starts, so the late call is refused before reaching the engine.
       const late = fake.operations.filter((operation) => operation.handle === 0 && operation.method.endsWith('/late)'));
-      expect(late.map((operation) => operation.abortedAtCall)).toEqual([true]);
+      expect(late).toEqual([]);
     } finally {
       project.cleanup();
     }
@@ -253,9 +252,9 @@ test.afterEach(async () => {
   process.emit('e2e-own-teardown-release');
   await finished;
 });
-test('times out', { timeout: 300 }, async ({ app }) => {
+test('times out', { timeout: 300 }, async ({ screen }) => {
   await new Promise<void>((resolve) => process.once('e2e-own-teardown-release', resolve));
-  await app.open('/late').catch(() => undefined);
+  await screen.navigate('/late').catch(() => undefined);
   process.emit('e2e-own-teardown-finished');
 });
 `;

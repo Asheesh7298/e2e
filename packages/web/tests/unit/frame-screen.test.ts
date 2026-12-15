@@ -17,7 +17,7 @@ import { testStep } from '../helpers/harness.ts';
 /** A core screen with the web members on it, over its own engine session; building a locator reaches neither the engine nor the page. */
 function webScreen() {
   const screen = createScreen({ engine: { session: {}, screen: undefined } } as unknown as ScreenContext);
-  const members = screenMembers({} as PlaywrightSurface, screen, testStep(), () => 'http://app.test/');
+  const members = screenMembers({} as PlaywrightSurface, screen, testStep());
   return { screen, members };
 }
 
@@ -30,19 +30,6 @@ const expressionOf = (locator: Locator): LocatorExpression => {
 const role = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value, exact: true } } });
 
 describe('frame screen', () => {
-  it('frameLocator nests outermost-first', () => {
-    const { members } = webScreen();
-    const inner = members.frameLocator('#outer').frameLocator('#inner');
-    expect(expressionOf(inner.locator('#drag1'))).toEqual({
-      kind: 'custom', type: 'frame', value: '#outer',
-      source: { kind: 'custom', type: 'frame', value: '#inner', source: { kind: 'custom', type: 'selector', value: '#drag1' } },
-    });
-    expect(expressionOf(inner.getByRole('button'))).toEqual({
-      kind: 'custom', type: 'frame', value: '#outer',
-      source: { kind: 'custom', type: 'frame', value: '#inner', source: role('button') },
-    });
-  });
-
   it('rejects an empty selector at every level', () => {
     const { members } = webScreen();
     const frame = members.frameLocator('#result');

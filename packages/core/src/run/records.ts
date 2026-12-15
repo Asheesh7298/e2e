@@ -92,12 +92,12 @@ export interface SessionDownload {
   readonly stepId?: string | undefined;
 }
 
-/** A recording `app.startRecording` made in a session, as its owner hands it on while the file is on disk. */
+/** A recording `screen.startRecording` made in a session, as its owner hands it on while the file is on disk. */
 export interface SessionRecording extends SessionScreenshot {
   readonly startedAt?: string | undefined;
 }
 
-/** A recording `app.startRecording` made in a session that a hosted service keeps, as its owner hands it on: the link and the step that produced it. */
+/** A recording `screen.startRecording` made in a session that a hosted service keeps, as its owner hands it on: the link and the step that produced it. */
 export interface SessionRecordingLink {
   readonly url: string;
   readonly mediaType: string;
@@ -122,7 +122,7 @@ export interface ArtifactRecord {
    * is the step's offset into it.
    */
   startedAt?: string;
-  /** The session that produced the artifact when it is not the test's own: one the test opened with `launch()`. */
+  /** The context that produced the artifact when it is not the test's own: one the test made with `context.create()`. */
   actor?: string;
   /**
    * Mirrors report-1: how much of the file the runner masked. A screenshot is

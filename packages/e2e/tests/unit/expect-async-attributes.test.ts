@@ -7,22 +7,6 @@ import { useFakeTime } from '../helpers/fake-time.ts';
 useFakeTime();
 
 describe('attribute and focus expectations', () => {
-  it('matches attribute presence and values without normalizing whitespace', async () => {
-    const screen = await createScreenFixture([{
-      ref: { id: 'node-1', revision: '' },
-      role: 'textbox',
-      attributes: { readonly: '', class: 'card  active' },
-      states: { focused: true },
-    }]);
-    const locator = screen.getByRole('textbox');
-
-    await expectFixture(locator).toHaveAttribute('readonly');
-    await expectFixture(locator).toHaveAttribute('readonly', '');
-    await expectFixture(locator).toHaveAttribute('class', /active/);
-    await expectFixture(locator).not.toHaveAttribute('hidden');
-    await expectFixture(locator).toBeFocused();
-  });
-
   it('refuses to judge an attribute of a secure field, whose value attribute is withheld, negated or not', async () => {
     const secure: SemanticNode = {
       ref: { id: 'node-1', revision: '' },
@@ -97,5 +81,38 @@ describe('attribute names that collide with Object.prototype', () => {
     expect(await locator.getAttribute('constructor')).toBe('x');
     expect(await locator.getAttribute('toString')).toBe('');
     expect(await locator.getAttribute('__proto__')).toBe('proto');
+  });
+});
+
+describe('attribute names asked for in another letter case', () => {
+  it('finds an attribute the engine reports in lower case, as getAttribute in a page does', async () => {
+    const screen = await createScreenFixture([{
+      ref: { id: 'node-1', revision: '' },
+      role: 'textbox',
+      attributes: { tabindex: '3', readonly: '', 'aria-label': 'Coupon' },
+    }]);
+    const locator = screen.getByRole('textbox');
+
+    expect(await locator.getAttribute('tabIndex')).toBe('3');
+    expect(await locator.getAttribute('readOnly')).toBe('');
+    await expectFixture(locator).toHaveAttribute('tabIndex', '3');
+    await expectFixture(locator).toHaveAttribute('ARIA-LABEL', 'Coupon');
+    await expect(expectFixture(locator).not.toHaveAttribute('readOnly', { timeout: 50 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED',
+      message: expect.stringContaining('observed: attribute "readOnly" ""'),
+    });
+  });
+
+  it('keeps a name the engine reports in mixed case to that spelling', async () => {
+    const screen = await createScreenFixture([{
+      ref: { id: 'node-1', revision: '' },
+      role: 'image',
+      attributes: { viewBox: '0 0 24 24' },
+    }]);
+    const locator = screen.getByRole('image');
+
+    expect(await locator.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(await locator.getAttribute('viewbox')).toBeNull();
+    await expectFixture(locator).not.toHaveAttribute('VIEWBOX');
   });
 });

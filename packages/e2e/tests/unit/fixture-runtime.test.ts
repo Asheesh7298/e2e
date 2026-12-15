@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { customLocator, defineEngine, EngineError, expectable, LOCATOR_ACTION_KINDS, TestError, type EngineHandle, type EngineSessionHandle, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
+import { ConfigurationError, customLocator, defineEngine, EngineError, expectable, LOCATOR_ACTION_KINDS, TestError, type Engine, type EngineSessionHandle, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { credentials, secrets, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
@@ -32,12 +33,12 @@ afterAll(() => rmSync(ARTIFACTS, { recursive: true, force: true }));
 const PNG = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' });
 
 /** An engine on platform `custom` whose worker opens handles with `members`. */
-function engineOf(members: Omit<EngineSessionHandle, 'dispose'>, name = 'fake'): EngineHandle {
+function engineOf(members: Omit<EngineSessionHandle, 'dispose'>, name = 'fake'): Engine {
   return defineEngine({ name, version: '1', platform: 'custom', start: startWith(members) });
 }
 
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
-async function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?: TargetApp) {
+async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}, app?: TargetApp) {
   const config = resolveConfig({ targets: [{ name: 'fake', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
     projectRoot: process.cwd(), env: {},
   });
@@ -75,7 +76,7 @@ describe('explicit screenshot secrecy', () => {
     setSecretRegistry(config);
     try {
       const before = path.join('screenshots', '001-before-fill.png');
-      await expect(fixtures.app.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
+      await expect(fixtures.screen.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', before);
       screenshot.mockClear();
@@ -84,10 +85,10 @@ describe('explicit screenshot secrecy', () => {
       await fixtures.screen.getByRole('textbox').fill(credentials.user('member').password);
       expect(filled).toBe(sentinel);
       const after = path.join('screenshots', '002-after-fill.png');
-      await expect(fixtures.app.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
+      await expect(fixtures.screen.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', after);
-      expect(steps.all().at(-1)).toMatchObject({ api: 'app.screenshot', status: 'passed' });
+      expect(steps.all().at(-1)).toMatchObject({ api: 'screen.screenshot', status: 'passed' });
       expect(JSON.stringify(steps.all())).not.toContain(sentinel);
     } finally {
       setSecretRegistry(undefined);
@@ -106,7 +107,7 @@ describe('explicit screenshot secrecy', () => {
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
       });
       const unlabelled = path.join('screenshots', '001-screenshot.png');
-      await expect(fixtures.app.screenshot()).resolves.toBe(path.join(ARTIFACTS, unlabelled));
+      await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, unlabelled));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', unlabelled);
     } finally {
@@ -129,7 +130,7 @@ describe('explicit screenshot secrecy', () => {
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
         message: expect.stringContaining('at least 6 characters (code points)'),
       });
-      await expect(fixtures.app.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
+      await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
     } finally {
       setSecretRegistry(undefined);
     }
@@ -259,6 +260,46 @@ describe('engine extension members', () => {
     expect(() => customLocator({} as Screen, frame)).toThrowError(
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'customLocator requires a screen or locator e2e made' }),
     );
+  });
+
+  it('snapshots only reportable viewport fields before running an engine step', async () => {
+    const size = { width: 640, height: 480, scale: 1.5, secret: 'private engine text' };
+    const engine = extended((step) => ({
+      resize: step<[typeof size], void>({ name: 'gadget.resize', viewport: (arg) => arg }, async (_call, arg) => { arg.height = 600; }),
+    }));
+    const { fixtures, steps } = await runtime(engine);
+    const { resize } = fixtures.context as unknown as { resize(arg: typeof size): Promise<void> };
+    const pending = resize(size);
+    size.width = 800;
+    await pending;
+    expect(steps.all()[0]?.viewport).toStrictEqual({ width: 640, height: 480, scale: 1.5 });
+  });
+
+  it('keeps the step result when its viewport callback throws', async () => {
+    const engine = extended((step) => ({
+      resize: step({ name: 'gadget.resize', viewport: () => { throw new Error('unavailable'); } }, async () => 'done'),
+    }));
+    const { fixtures, steps } = await runtime(engine);
+    const { resize } = fixtures.context as unknown as { resize(): Promise<string> };
+    await expect(resize()).resolves.toBe('done');
+    expect(steps.all()[0]).not.toHaveProperty('viewport');
+  });
+
+  it.each([
+    { width: 0, height: 480, scale: 1 },
+    { width: 640, height: 0, scale: 1 },
+    { width: 640.5, height: 480, scale: 1 },
+    { width: 640, height: 480.5, scale: 1 },
+    { width: 640, height: 480, scale: 0 },
+    { width: 640, height: 480, scale: Infinity },
+    { width: 640, height: 480, scale: NaN },
+  ])('omits an invalid engine viewport $width x $height at scale $scale from a successful step', async (size) => {
+    const { fixtures, steps } = await runtime(extended((step) => ({
+      resize: step({ name: 'gadget.resize', viewport: () => size }, async () => undefined),
+    })));
+    await (fixtures.context as unknown as { resize(): Promise<void> }).resize();
+    expect(steps.all()[0]?.status).toBe('passed');
+    expect(steps.all()[0]).not.toHaveProperty('viewport');
   });
 
   it('builds a custom locator within a locator of the same session, and refuses one from another session or attempt', async () => {
@@ -476,201 +517,6 @@ describe('project tool dispatch', () => {
     expect(observedPath).toBe('/settings/general');
   });
 
-  it('reads only requested style values, redacts secrets, and uses no action slot', async () => {
-    const sentinel = 'style-secret-2718';
-    const read = vi.fn(async () => ({ color: sentinel, opacity: '0.5', content: sentinel }));
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status', text: 'Error' }]),
-      readStyle: read,
-    });
-    let result: unknown;
-    const model = installFakeLoopModel(({ turn }) => turn === 1
-      ? [{ toolName: 'inspect', input: {} }]
-      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }]);
-    const tools = { inspect: defineTool({ inputSchema: z.object({}), execute: async (_input, options) => {
-      const context = getToolContext(options);
-      await context.observe();
-      result = await context.read({ id: '#message' }, { style: ['color', 'opacity'] });
-      return result;
-    } }, { mutates: false }) };
-    const { fixtures, steps, config } = await runtime(engine, {
-      credentials: { member: { username: 'ada', password: sentinel } }, agents: { default: { tools, model } },
-    });
-    setSecretRegistry(config);
-    try {
-      await fixtures.agent.act('inspect');
-      expect(result).toEqual({ style: { color: '<secret:member.password>', opacity: '0.5' } });
-      expect(read).toHaveBeenCalledExactlyOnceWith({ id: 'message', revision: expect.any(String) }, ['color', 'opacity'], expect.objectContaining({ origin: 'agent' }));
-      expect(steps.all()[0]?.metrics?.actionSteps).toBe(0);
-      expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({
-        kind: 'observation', status: 'passed', detail: 'style: color, opacity',
-      });
-      expect(JSON.stringify(steps.all())).not.toContain(sentinel);
-    } finally {
-      setSecretRegistry(undefined);
-    }
-  });
-
-  it('denies property reads inside a mutating project tool before reaching the engine', async () => {
-    const read = vi.fn(async () => ({ color: 'red' }));
-    const engine = engineOf({ observe: async () => snapshot([]), readStyle: read });
-    let failure: unknown;
-    const model = installFakeLoopModel(({ turn }) => turn === 1
-      ? [{ toolName: 'inspect', input: {} }]
-      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'denied' } }]);
-    const tools = { inspect: defineTool({ inputSchema: z.object({}), execute: async (_input, options) => {
-      try { await getToolContext(options).read({ id: 'message' }, { style: ['color'] }); }
-      catch (cause) { failure = cause; }
-      return 'done';
-    } }, { mutates: true }) };
-    await (await runtime(engine, { agents: { default: { tools, model } } })).fixtures.agent.act('inspect');
-    expect(failure).toMatchObject({ code: 'POLICY_DENIED' });
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it('refuses missing and old observation ids and reads behind queued observations', async () => {
-    let generation = 0;
-    const read = vi.fn(async () => ({ color: 'red' }));
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: `message-${++generation}`, revision: '' }, role: 'status', text: 'Error' }]), readStyle: read,
-    });
-    const failures: unknown[] = [];
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      const first = await context.observe({ tree: true });
-      const old = first.tree!.id;
-      const fresh = context.observe({ tree: true });
-      const pending = context.read({ id: old }, { style: ['color'] }).catch((cause: unknown) => failures.push(cause));
-      const latest = await fresh;
-      await pending;
-      await context.read({ id: 'absent' }, { style: ['color'] }).catch((cause: unknown) => failures.push(cause));
-      await context.read({ id: latest.tree!.id }, { style: ['color'] });
-      return { status: 'passed', summary: 'looked' };
-    } };
-    await (await runtime(engine, { agents: { default: { executor } } })).fixtures.agent.act('inspect');
-    expect(failures).toEqual([expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' }), expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' })]);
-    expect(read).toHaveBeenCalledOnce();
-  });
-
-  it('denies reads on an engine without readStyle', async () => {
-    let failure: unknown;
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
-    });
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      await context.observe();
-      await context.read({ id: 'message' }, { style: ['color'] }).catch((cause: unknown) => { failure = cause; });
-      return { status: 'passed', summary: 'looked' };
-    } };
-    await (await runtime(engine, { agents: { default: { executor } } })).fixtures.agent.act('inspect');
-    expect(failure).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('computed styles') });
-  });
-
-  it.each(['before', 'after'] as const)('refuses a value when the step deadline expires %s the engine read', async (expires) => {
-    const past = Date.now() + 5_000;
-    const clock = vi.spyOn(Date, 'now');
-    let failure: unknown;
-    let value: unknown;
-    const readStyle = vi.fn(async () => {
-      if (expires === 'after') clock.mockReturnValue(past);
-      return { color: 'rgb(255, 0, 0)' };
-    });
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle,
-    });
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      await context.observe();
-      if (expires === 'before') clock.mockReturnValue(past);
-      try { value = await context.read({ id: 'message' }, { style: ['color'] }); }
-      catch (cause) { failure = cause; }
-      return { status: 'passed', summary: 'looked' };
-    } };
-    try {
-      const { fixtures, steps } = await runtime(engine, { agents: { default: { executor } } });
-      await expect(fixtures.agent.act('read within the deadline', { timeout: 1_000 })).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
-      expect(failure).toMatchObject({ code: 'STEP_TIMEOUT' });
-      expect(value).toBeUndefined();
-      expect(readStyle).toHaveBeenCalledTimes(expires === 'before' ? 0 : 1);
-      if (expires === 'after') {
-        expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({ status: 'failed', code: 'STEP_TIMEOUT' });
-      }
-    } finally { clock.mockRestore(); }
-  });
-
-  it.each([
-    { label: 'operation timeout near the deadline', remainingMs: 50, code: 'OPERATION_TIMEOUT', expected: 'STEP_TIMEOUT', event: 'STEP_TIMEOUT' },
-    { label: 'stale node after the deadline', remainingMs: -50, code: 'NODE_STALE', expected: 'STEP_TIMEOUT', event: 'STEP_TIMEOUT' },
-    { label: 'operation timeout with time remaining', remainingMs: 1_000, code: 'OPERATION_TIMEOUT', expected: 'ACTION_FAILED', event: 'OPERATION_TIMEOUT' },
-    { label: 'stale node with time remaining', remainingMs: 1_000, code: 'NODE_STALE', expected: 'LOCATOR_NOT_FOUND', event: 'LOCATOR_NOT_FOUND' },
-  ] as const)('accounts for a rejected style read: $label', async ({ remainingMs, code, expected, event }) => {
-    const clock = vi.spyOn(Date, 'now');
-    let rejectsAt = 0;
-    let failure: unknown;
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
-      readStyle: async () => {
-        clock.mockReturnValue(rejectsAt);
-        throw new EngineError(code, 'style read failed', { retryable: false });
-      },
-    });
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      await context.observe();
-      rejectsAt = Date.now() + context.budgets.remainingMs() - remainingMs;
-      try { await context.read({ id: 'message' }, { style: ['color'] }); }
-      catch (cause) { failure = cause; }
-      return { status: 'passed', summary: 'caught the read failure' };
-    } };
-    try {
-      const { fixtures, steps } = await runtime(engine, { agents: { default: { executor } } });
-      const act = fixtures.agent.act('handle a rejected style read', { timeout: 5_000 });
-      if (expected === 'STEP_TIMEOUT') await expect(act).rejects.toMatchObject({ code: expected });
-      else await act;
-      expect(failure).toMatchObject({ code: expected });
-      expect(steps.all()[0]?.events.find((entry) => entry.name === 'readStyle')).toMatchObject({ status: 'failed', code: event });
-    } finally { clock.mockRestore(); }
-  });
-
-  it('fails closed when the engine omits a requested property', async () => {
-    let failure: unknown;
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
-      readStyle: async () => ({}),
-    });
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      await context.observe();
-      await context.read({ id: 'message' }, { style: ['color'] }).catch((cause: unknown) => { failure = cause; });
-      return { status: 'passed', summary: 'looked' };
-    } };
-    const { fixtures, steps } = await runtime(engine, { agents: { default: { executor } } });
-    await fixtures.agent.act('inspect');
-    expect(failure).toMatchObject({ code: 'APP_UNREACHABLE', message: expect.stringContaining('returned no string for "color"') });
-    expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({ status: 'failed', code: 'ENGINE_FAILURE' });
-  });
-
-  it('preserves complete style values that resemble a secret prefix', async () => {
-    let value: unknown;
-    let failure: unknown;
-    const read = vi.fn(async () => ({ opacity: '0.5' }));
-    const engine = engineOf({
-      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle: read,
-    });
-    const executor: StepExecutor = { name: 'test', async runStep(context) {
-      await context.observe();
-      await context.read({ id: 'message' }, { style: ['content'] } as never).catch((cause: unknown) => { failure = cause; });
-      value = await context.read({ id: 'message' }, { style: ['opacity'] });
-      return { status: 'passed', summary: 'looked' };
-    } };
-    const { fixtures, config } = await runtime(engine, {
-      secrets: { prefix: '0.5abc' }, agents: { default: { executor } },
-    });
-    setSecretRegistry(config);
-    try {
-      await fixtures.agent.act('inspect');
-      expect(failure).toMatchObject({ code: 'INVALID_ARGUMENT' });
-      expect(read).toHaveBeenCalledOnce();
-      expect(value).toEqual({ style: { opacity: '0.5' } });
-    } finally { setSecretRegistry(undefined); }
-  });
-
   it("hands an executor the engine's measured keyboard state, and nothing when the engine measured none", async () => {
     const measured: (boolean | undefined)[] = [];
     let reported: boolean | undefined;
@@ -758,43 +604,64 @@ describe('app steering hooks', () => {
     const engine = engineOf({
       observe: async () => snapshot([]),
       navigate: async ({ url }) => { calls.push(`open ${url}`); },
-      restart: async () => { calls.push('restart'); },
+      openApp: async (options) => {
+        if (app.url === undefined) throw new ConfigurationError('APP_URL_REQUIRED', 'no app.url');
+        if ((options as { restart?: boolean } | undefined)?.restart) calls.push('restart');
+        calls.push(`open ${new URL(app.url).href}`);
+      },
       reset: async () => { calls.push('reset'); },
     });
     return { engine, calls, app };
   }
 
-  it('restart and clearState run the hook, then reopen the app at its base URL', async () => {
+  it('explores a URL through navigate when the handle has no openApp', async () => {
+    const navigate = vi.fn(async () => undefined);
+    const url = 'https://app.example.test/nested/';
+    const { fixtures, steps } = await runtime(engineOf({ navigate }), {}, { url });
+    await openInitialApp(fixtures.app);
+    expect(navigate).toHaveBeenCalledWith({ url }, expect.objectContaining({ origin: 'test' }));
+    expect(steps.all().map((step) => step.api)).toEqual(['screen.navigate']);
+    await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  it.each(['https://app.example.test/', 'file:///work/site/index.html'])('names %s when the handle can neither open nor navigate', async (url) => {
+    const observe = vi.fn(async () => snapshot([]));
+    const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url });
+    await expect(openInitialApp(fixtures.app)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining(`can neither open the app nor navigate to ${url}`),
+    });
+    expect(observe).not.toHaveBeenCalled();
+    expect(steps.all()).toEqual([]);
+  });
+
+  it('restarts the app and reopens it after clearing storage', async () => {
     const { engine, calls, app } = steerable({ url: 'http://127.0.0.1:4599' });
     const { fixtures, steps } = await runtime(engine, {}, app);
-    await fixtures.app.restart();
-    await fixtures.app.clearState();
-    expect(calls).toEqual(['restart', 'open http://127.0.0.1:4599/', 'reset', 'open http://127.0.0.1:4599/']);
-    expect(steps.all().map((step) => step.api)).toEqual(['app.restart', 'app.clearState']);
-  });
-
-  it('baseUrl has no trailing slash, so a template joins a path onto it; app.open hands the engine the base URL, or the path as written', async () => {
-    const origin = steerable({ url: 'http://127.0.0.1:4599' });
-    expect((await runtime(origin.engine, {}, origin.app)).fixtures.app.baseUrl).toBe('http://127.0.0.1:4599');
-    const nested = steerable({ url: 'http://127.0.0.1:4599/app/' });
-    const { fixtures } = await runtime(nested.engine, {}, nested.app);
-    expect(fixtures.app.baseUrl).toBe('http://127.0.0.1:4599/app');
-    expect(`${fixtures.app.baseUrl}/api/hooks`).toBe('http://127.0.0.1:4599/app/api/hooks');
+    await fixtures.app.open({ restart: true });
+    await fixtures.context.storage.clear();
     await fixtures.app.open();
-    await fixtures.app.open('settings');
-    expect(nested.calls).toEqual(['open http://127.0.0.1:4599/app/', 'open settings']);
-    expect((await runtime(empty())).fixtures.app.baseUrl).toBeUndefined();
+    expect(calls).toEqual(['restart', 'open http://127.0.0.1:4599/', 'reset', 'open http://127.0.0.1:4599/']);
+    expect(steps.all().map((step) => [step.api, step.label])).toEqual([['app.open', '{ restart: true }'], ['context.storage.clear', ''], ['app.open', '']]);
   });
 
-  it('reopen nothing on a surface without an address', async () => {
+  it('shares one app with the context and exposes only the lifecycle on a generic engine', async () => {
+    const { engine, app } = steerable({ url: 'http://127.0.0.1:4599/app/' });
+    const { fixtures } = await runtime(engine, {}, app);
+    expect(fixtures.app).toBe(fixtures.context.app);
+    expect(Object.keys(fixtures.app).toSorted()).toEqual(['close', 'open']);
+  });
+
+  it('opens nothing on a surface without an address: a restart is APP_URL_REQUIRED, and opening after a clear fails the same way', async () => {
     const { engine, calls, app } = steerable({});
     const { fixtures } = await runtime(engine, {}, app);
-    await fixtures.app.restart();
-    await fixtures.app.clearState();
-    expect(calls).toEqual(['restart', 'reset']);
+    await expect(fixtures.app.open({ restart: true })).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await fixtures.context.storage.clear();
+    await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    expect(calls).toEqual(['reset']);
   });
 
-  /** A device: no address, a pinned app `restart` launches fresh, and links it opens (`navigate`); `links: false` is a desktop app's engine, which opens none. */
+  /** A device: no address, a pinned app `openApp` launches fresh, and links it opens (`navigate`); `links: false` is a desktop app's engine, which opens none. */
   function device(pinned = true, links = true) {
     const calls: string[] = [];
     const engine = defineEngine({
@@ -805,14 +672,14 @@ describe('app steering hooks', () => {
       validate: (app) => (typeof app.bundleId === 'string' ? { appIdentity: app.bundleId } : {}),
       start: startWith({
         observe: async () => snapshot([]),
-        ...(pinned ? { restart: async () => { calls.push('restart'); } } : {}),
+        ...(pinned ? { openApp: async () => { calls.push('restart'); } } : {}),
         ...(links ? { navigate: async ({ url }) => { calls.push(`navigate ${url}`); } } : {}),
       }),
     });
     return { engine, calls };
   }
 
-  it('app.open() on a device launches the pinned app fresh through restart, as one app.open step', async () => {
+  it('app.open() on a device launches the pinned app through openApp, as one app.open step', async () => {
     const { engine, calls } = device();
     const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
     await fixtures.app.open();
@@ -820,29 +687,133 @@ describe('app steering hooks', () => {
     expect(steps.all().map((step) => [step.api, step.status])).toEqual([['app.open', 'passed']]);
   });
 
-  it('app.open() on an engine that navigates and relaunches, with no app URL and no pinned app, is APP_URL_REQUIRED and launches nothing', async () => {
-    const { engine, calls } = device();
-    const { fixtures } = await runtime(engine);
-    await expect(fixtures.app.open()).rejects.toMatchObject({
-      code: 'APP_URL_REQUIRED',
-      message: expect.stringContaining('the target pins no app to launch'),
-    });
-    expect(calls).toEqual([]);
+  it('refuses a secret in any argument before dispatching an engine keyboard method', async () => {
+    const press = vi.fn(async () => undefined);
+    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: (core) => ({ ...core, press }) }) }));
+    const secret = secrets.get('pin');
+    for (const args of [[secret], ['Enter', secret]]) {
+      await expect(Reflect.apply(fixtures.screen.keyboard.press, fixtures.screen.keyboard, args)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    }
+    expect(press).not.toHaveBeenCalled();
   });
 
-  it('app.open(path) on a device hands the path to the engine as written, which resolves it against its link base', async () => {
+  it('validates core open options and spends the timeout before passing engine options on', async () => {
+    const openApp = vi.fn(async (_given: unknown, _call: { timeoutMs: number }) => undefined);
+    const { fixtures } = await runtime(engineOf({ openApp }));
+    for (const invalid of [null, [], { restart: 'yes' }, { timeout: -1 }]) {
+      await expect(fixtures.app.open(invalid as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    }
+    expect(openApp).not.toHaveBeenCalled();
+    await fixtures.app.open({ timeout: 123, restart: true });
+    expect(openApp).toHaveBeenCalledWith({ restart: true }, expect.objectContaining({ timeoutMs: 123 }));
+  });
+
+  it('rejects a path from JavaScript without dispatching it or echoing credentials', async () => {
+    const navigate = vi.fn(async () => undefined);
+    const { fixtures, steps } = await runtime(engineOf({ navigate }));
+    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['myapp://user:secret@example/test'])).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'app.open() takes an options object, not a path: open one with screen.navigate(path)',
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(steps.all()).toEqual([]);
+  });
+
+  it('rejects a path without suggesting navigation on an engine that only launches apps', async () => {
+    const openApp = vi.fn(async () => undefined);
+    const { fixtures } = await runtime(engineOf({ openApp }));
+    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['/x'])).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'app.open() takes an options object, not a path',
+    });
+    expect(openApp).not.toHaveBeenCalled();
+  });
+
+  it('keeps URL credentials out of navigation steps, unreachable errors and their causes', async () => {
+    const engine = engineOf({
+      navigate: async ({ url }) => {
+        throw new EngineError('APP_UNREACHABLE', 'ECONNREFUSED', { retryable: false, cause: new Error(url) });
+      },
+    });
+    const { fixtures, steps } = await runtime(engine, {}, { url: 'https://example.test' });
+    const link = 'https://user:pw@example.test/verify?token=private#test';
+    const error = await fixtures.screen.navigate(link).catch((cause: unknown) => cause);
+    expect(error).toMatchObject({ code: 'APP_UNREACHABLE', message: expect.stringContaining('https://example.test/verify (ECONNREFUSED)') });
+    expect(String((error as Error).cause)).not.toMatch(/user:pw|private|#test/);
+    for (const route of ['/@oskar', '/users/a@b.co']) await expect(fixtures.screen.navigate(route)).rejects.toMatchObject({ code: 'APP_UNREACHABLE' });
+    expect(steps.all().map((step) => step.label)).toEqual(['https://example.test/verify', '/@oskar', '/users/a@b.co']);
+    expect(JSON.stringify(steps.all())).not.toMatch(/user:pw|private|#test/);
+  });
+
+  it('guards frozen keyboard methods with their original receiver and keeps string coercion synchronous', async () => {
+    const keys = Object.freeze({
+      async press() { expect(this).toBe(keys); },
+      async type() { expect(this).toBe(keys); },
+    });
+    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => keys }) }));
+    const { keyboard } = fixtures.screen;
+    expect(`${keyboard}`).toBe('[object Object]');
+    await keyboard.press('Enter');
+    await keyboard.type('text');
+    await expect(keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+
+  it('guards prototype methods and preserves the keyboard receiver', async () => {
+    class Keys {
+      #sent: string[] = [];
+      async press(key: string) { this.#sent.push(key); }
+      async type(text: string) { this.#sent.push(text); }
+      get sent() { return this.#sent; }
+    }
+    const keys = new Keys();
+    const { fixtures } = await runtime(engineOf({ extend: () => ({ keyboard: () => keys }) }));
+    await fixtures.screen.keyboard.press('Enter');
+    await expect(fixtures.screen.keyboard.type(secrets.get('token') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(keys.sent).toEqual(['Enter']);
+  });
+
+  it('keeps credentials out of default navigation labels without changing the URL sent to the engine', async () => {
+    const { engine, calls } = device();
+    const { fixtures, steps } = await runtime(engine);
+    const links = ['myapp://user:secret@example/test', '/user:secret@example/test', '/test?token=secret#secret'];
+    for (const link of links) await fixtures.screen.navigate(link);
+    expect(calls).toEqual(links.map((link) => `navigate ${link}`));
+    expect(steps.all().map((step) => step.label)).toEqual(['myapp://example/test', '', '/test']);
+  });
+
+  it('screen.navigate(path) on a device hands the path to the engine as written, which resolves it against its link base', async () => {
     const { engine, calls } = device();
     const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
-    await fixtures.app.open('/orders');
+    await fixtures.screen.navigate('/orders');
     expect(calls).toEqual(['navigate /orders']);
-    expect(steps.all().map((step) => [step.api, step.label, step.status])).toEqual([['app.open', '/orders', 'passed']]);
+    expect(steps.all().map((step) => [step.api, step.label, step.status])).toEqual([['screen.navigate', '/orders', 'passed']]);
   });
 
-  it('app.open(path) on an engine that opens no links is APP_URL_REQUIRED and names no device', async () => {
+  it('supports screen.back on a handle with history but no navigation hook', async () => {
+    const back = vi.fn(async () => undefined);
+    const { fixtures } = await runtime(engineOf({ back }));
+    await fixtures.screen.back();
+    expect(back).toHaveBeenCalledOnce();
+  });
+
+  it('exposes the same public error codes to a test and its step report', async () => {
+    const engine = engineOf({
+      navigate: async () => undefined,
+      back: async () => { throw new EngineError('NOT_ACTIONABLE', 'no earlier page', { retryable: false }); },
+      closeApp: async () => { throw new EngineError('INVALID_STATE', 'already closed', { retryable: false }); },
+    });
+    const { fixtures, steps } = await runtime(engine);
+    await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'no earlier page' });
+    await expect(fixtures.app.close()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', message: 'already closed' });
+    expect(steps.all().map((step) => step.error?.code)).toEqual(['ACTION_FAILED', 'APP_NOT_OPEN']);
+  });
+
+  it('rejects navigation and back with UNSUPPORTED_CAPABILITY on engines without them', async () => {
     const { engine, calls } = device(true, false);
     const { fixtures } = await runtime(engine);
-    const refused = await fixtures.app.open('/settings').then(() => undefined, (error: unknown) => error);
-    expect(refused).toMatchObject({ code: 'APP_URL_REQUIRED', message: expect.stringContaining('takes no path') });
+    const refused = await fixtures.screen.navigate('/settings').then(() => undefined, (error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('takes no path') });
+    await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(String((refused as Error).message)).not.toContain('linkBase');
     expect(calls).toEqual([]);
   });
@@ -852,7 +823,7 @@ describe('app steering hooks', () => {
     const { fixtures } = await runtime(engine);
     await expect(fixtures.app.open()).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('does not relaunch a pinned app'),
+      message: expect.stringContaining('no engine capability for opening the app'),
     });
   });
 
@@ -860,7 +831,7 @@ describe('app steering hooks', () => {
     const reason = 'launching the app needs the build installed first with device.installApp()';
     const engine = engineOf({
       observe: async () => snapshot([]),
-      restart: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', reason, { retryable: false }); },
+      openApp: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', reason, { retryable: false }); },
     });
     const { fixtures } = await runtime(engine);
     await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: reason });

@@ -15,11 +15,10 @@ import { classifyError, ConfigurationError, InfrastructureError, serializeError,
 import { uuidv7 } from '../internal/ids.ts';
 import { Deadline, MAX_TIMER_MS, withTimeout } from '../internal/time.ts';
 import type { VideoRecording } from '../internal/recording-modes.ts';
-import type { TestFixtures } from '../types.ts';
 import { createAttemptArtifacts, type AttemptArtifacts } from './artifacts.ts';
 import { AttemptBudget } from './budget.ts';
 import type { ClosingRecord, WorkerEngine, RestoredState } from './worker-engine.ts';
-import { createFixtures, type AttemptEnvironment } from './fixtures.ts';
+import { createFixtures, type AttemptFixtures, type AttemptEnvironment } from './fixtures.ts';
 import { routeDownloads } from './downloads.ts';
 import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
 import { redactForSession, sessionLedger } from './secrecy.ts';
@@ -36,9 +35,9 @@ export interface StandaloneSessionOptions {
   readonly mirror?: (progress: StepProgress, record: StepRecord) => void;
   /** Called when a screenshot artifact is registered in this session, while its file is on disk. */
   readonly onScreenshot?: (screenshot: SessionScreenshot) => void;
-  /** Called when a recording of `app.startRecording` is registered in this session, while its file is on disk. */
+  /** Called when a recording of `screen.startRecording` is registered in this session, while its file is on disk. */
   readonly onRecording?: (recording: SessionRecording) => void;
-  /** Called when a recording of `app.startRecording` that a hosted service keeps is linked in this session. */
+  /** Called when a recording of `screen.startRecording` that a hosted service keeps is linked in this session. */
   readonly onRecordingLink?: (recording: SessionRecordingLink) => void;
   /** Called when a download the app made is registered in this session, while its file is on disk. */
   readonly onDownload?: (download: SessionDownload) => void;
@@ -70,12 +69,12 @@ export interface StandaloneSessionOptions {
 }
 
 /** The inputs an attempt's own fixtures are built from, but for its budget and agent context. */
-export type FixtureBase = Omit<AttemptEnvironment, 'budget' | 'agentContext'>;
+export type FixtureBase = Omit<AttemptEnvironment, 'budget' | 'agentContext' | 'contextOwner'> & { readonly contextOwner: { readonly kind: 'none' } };
 
 export interface StandaloneAttempt {
   readonly runId: string;
   readonly attemptId: string;
-  readonly fixtures: TestFixtures;
+  readonly fixtures: ReturnType<typeof createFixtures>['fixtures'];
   readonly agentRuntime: AgentContext;
   /** What the engine adds to `context` (`AttemptFixtures.engineMembers`). */
   readonly engineMembers: () => Readonly<Record<string, unknown>>;
@@ -86,13 +85,15 @@ export interface StandaloneAttempt {
   readonly budget: AttemptBudget;
   readonly artifacts: AttemptArtifacts;
   readonly artifactsDir: string;
-  /** The inputs the attempt's own fixtures were built from, for fixtures of another budget. */
-  readonly fixtureBase: FixtureBase;
+  /** Build the test's separate fixture graph on this session, with its own budget and title. */
+  fixturesForTest(options: Pick<AttemptEnvironment, 'budget' | 'agentContext' | 'test' | 'cache'>, titlePath: ExecutorAttempt['titlePath']): AttemptFixtures['fixtures'];
   /** The worker's, the caller's, and the attempt's own cancellation together. */
   readonly signal: AbortSignal;
   readonly redact: (text: string) => string;
   /** The videos the attempt recorded, files and hosted links, once it is closed. */
   videos(): readonly SessionVideo[];
+  /** Cuts the calls running on the session and refuses new ones, as `close()` does first; nothing else of the close. */
+  cancel(): void;
   close(): Promise<readonly SerializedError[]>;
 }
 
@@ -131,7 +132,7 @@ export interface AttemptClosed {
 /** Validates session opening options before reserving the worker's slot. */
 export function checkStandaloneOptions(worker: Pick<AttemptWorker, 'signal'>, options: StandaloneSessionOptions): void {
   if (worker.signal.aborted || options.signal.aborted) {
-    throw new InfrastructureError('CANCELLED', 'opening the e2e session was cancelled');
+    throw new InfrastructureError('CANCELLED', 'opening the session was cancelled');
   }
   if (options.timeoutMs !== undefined && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)) {
     throw new ConfigurationError('INVALID_CONFIG', 'session timeout must be a positive, finite number of milliseconds');
@@ -190,7 +191,7 @@ export async function launchAttempt(
   let launchCleanup: AttemptRecord['cleanup'] = 'complete';
   try {
     session = await executor.launchSession(
-      { session: options.state, recordings: { trace: undefined, video } }, artifacts.dir, attemptSignal,
+      { attemptId, session: options.state, recordings: { trace: undefined, video } }, artifacts.dir, attemptSignal,
       (cause) => { launchCleanup = 'failed'; recordFailure(cause, 'cleanup'); },
     );
   } catch (cause) { return failLaunch(cause, launchCleanup); }
@@ -200,7 +201,7 @@ export async function launchAttempt(
   if (attemptSignal.aborted) {
     const record: ClosingRecord = { status: 'interrupted', cleanup: 'complete' };
     await closeOpened(record);
-    return failLaunch(new InfrastructureError('CANCELLED', 'opening the e2e session was cancelled'), record.cleanup);
+    return failLaunch(new InfrastructureError('CANCELLED', 'opening the session was cancelled'), record.cleanup);
   }
   opened.appLog.route((event, at) => steps.recordAppEvent(event, at));
   routeDownloads(opened, artifacts.sink, () => steps.captureAttachment(), () => sessionLedger(opened, config.allSecrets));
@@ -209,7 +210,7 @@ export async function launchAttempt(
   const deadline = new Deadline(timeoutMs);
   const budget = new AttemptBudget(attemptSignal, deadline);
   const attempt: ExecutorAttempt = { testId: identity.testId, attemptId, titlePath: [], index: 0, signal: end.signal, memory: new Map<string, unknown>() };
-  const fixtureBase = {
+  const environment = {
     config, target, session: opened, steps, runId, attemptId, attempt, artifacts: artifacts.sink,
     priorSteps: () => steps.completed(), agent: options.agent, saveSession: undefined,
     models: new WorkerModels((error) => recordFailure(error, 'body')), debug: worker.debug, services: executor.services,
@@ -217,7 +218,7 @@ export async function launchAttempt(
   } satisfies FixtureBase;
   let acquired: ReturnType<typeof createFixtures>;
   try {
-    acquired = createFixtures({ ...fixtureBase, budget, agentContext: undefined, ...options.environment?.(fixtureBase) });
+    acquired = createFixtures({ ...environment, budget, agentContext: undefined, ...options.environment?.(environment) });
   } catch (cause) {
     end.abort();
     const record: ClosingRecord = { status: 'failed', cleanup: 'complete' };
@@ -240,22 +241,28 @@ export async function launchAttempt(
   const remaining = deadline.remaining() + 1;
   const expiry = remaining <= MAX_TIMER_MS ? setTimeout(expire, remaining) : undefined;
   expiry?.unref();
+  let cancelled = false;
+  const cancel = (): void => {
+    if (cancelled) return;
+    cancelled = true;
+    clearTimeout(expiry);
+    // The deadline decides the outcome, not whether the timer ran before close.
+    if (deadline.expired()) expire();
+    let reason: E2EError | undefined;
+    let abandonedStep: E2EError | undefined;
+    if (options.cancelsOnClose === undefined) {
+      abandonedStep = steps.abandonRunning();
+    } else {
+      reason = options.cancelsOnClose.closed();
+      steps.nameRunning(reason, options.cancelsOnClose.cut);
+    }
+    end.abort(reason);
+    if (abandonedStep !== undefined) recordFailure(abandonedStep, 'body');
+  };
   let ending: Promise<readonly SerializedError[]> | undefined;
   const close = (): Promise<readonly SerializedError[]> => {
     ending ??= (async () => {
-      clearTimeout(expiry);
-      // The deadline decides the outcome, not whether the timer ran before close.
-      if (deadline.expired()) expire();
-      let reason: E2EError | undefined;
-      let abandonedStep: E2EError | undefined;
-      if (options.cancelsOnClose === undefined) {
-        abandonedStep = steps.abandonRunning();
-      } else {
-        reason = options.cancelsOnClose.closed();
-        steps.nameRunning(reason, options.cancelsOnClose.cut);
-      }
-      end.abort(reason);
-      if (abandonedStep !== undefined) recordFailure(abandonedStep, 'body');
+      cancel();
       try {
         await withTimeout(steps.settleAbandoned(), config.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'abandoned session steps did not settle'));
       } catch (cause) { recordFailure(cause, 'cleanup'); }
@@ -278,7 +285,8 @@ export async function launchAttempt(
   };
   return {
     runId, attemptId, fixtures: acquired.fixtures, agentRuntime: acquired.agentRuntime, engineMembers: acquired.engineMembers, engineAliases: acquired.engineAliases,
-    session: opened, steps, budget, artifacts, artifactsDir: artifacts.dir, fixtureBase, signal: attemptSignal, redact, close,
+    session: opened, steps, budget, artifacts, artifactsDir: artifacts.dir, signal: attemptSignal, redact, cancel, close,
+    fixturesForTest: (inputs, titlePath) => createFixtures({ ...environment, ...inputs, attempt: { ...attempt, titlePath } }).fixtures,
     videos: () => artifacts.records.flatMap((artifact): SessionVideo[] => {
       if (artifact.kind !== 'video') return [];
       if (artifact.path !== undefined) return [{ path: path.join(worker.resultsDir, artifact.path), startedAt: artifact.startedAt }];

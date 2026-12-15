@@ -34,7 +34,7 @@ export const test = base.extend<{ build: undefined }>({
       const build = BUILDS[platform];
       const { deviceId } = context.unstable_raw;
       if (build !== undefined && !installed.has(deviceId)) {
-        await context.installApp(build);
+        await context.app.install(build);
         installed.add(deviceId);
       }
       await use(undefined);
@@ -59,9 +59,16 @@ export const test = base.extend<{ build: undefined }>({
  * runner) hides the header the same way; back dismisses it, and the scenario
  * is up once the header shows.
  */
-export async function openScenario(context: MobileContext, name: string): Promise<void> {
-  const { app, screen } = context;
-  await app.open();
+export async function openScenario(
+  context: MobileContext,
+  name: string,
+  launch: () => Promise<void> = async () => {
+    await context.app.close();
+    await context.app.open();
+  },
+): Promise<void> {
+  const { screen } = context;
+  await launch();
   const row = screen.getByLabel(`${name}. `, { exact: false });
   await expect(row).toBeVisible();
   const shown = name === 'Bottom Tabs' ? screen.getByTestId('home-tab-content') : screen.getByText(name);
@@ -73,7 +80,7 @@ export async function openScenario(context: MobileContext, name: string): Promis
     await expect.poll(opened, { timeout: 10_000 }).toBe(true);
   } catch {
     if (await row.isHidden()) {
-      await context.back();
+      await screen.back();
       await expect.poll(async () => (await row.isVisible()) || (await opened()), { timeout: 5_000 }).toBe(true);
       if (await opened()) return;
     }

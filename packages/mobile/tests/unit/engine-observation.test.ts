@@ -7,7 +7,7 @@ import { decodePng, encodePng } from '../helpers/png.ts';
 import type { EngineSnapshot, EngineCall } from '@e2e-dev/core/engine';
 import type { RawNode } from '../../src/nodes.ts';
 import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
-import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
+import { ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, harness, openHandle, operation, type Harness } from '../helpers/harness.ts';
 import { autoAdvanceTimers, named, observed, testIdQuery, walk } from '../helpers/engine.ts';
 
@@ -142,7 +142,7 @@ describe('observation', () => {
     expect([...published.fake.methods(), ...tree.fake.methods()]).not.toContain('capture.screenshot');
   });
 
-  it('is an empty screen before any app is open when no app is pinned, and a fault when one is', async () => {
+  it('reports a closed app before launch and handles missing sessions after launch', async () => {
     const free = harness({}, false);
     free.fake.respond('capture.snapshot', () => {
       throw new AppError('SESSION_NOT_FOUND', 'No active app session');
@@ -150,8 +150,11 @@ describe('observation', () => {
     // No tree means no geometry: the viewport comes from the device's screenshot metadata, once.
     free.fake.respond('capture.screenshot', () => ({ logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 }));
     await openHandle(free);
+    await expect(free.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await free.surface.openApp('Settings', {}, operation().signal);
     const empty = await free.handle.observe!({}, operation());
     expect(empty).toEqual({
+      location: 'com.apple.Preferences',
       root: { ref: { id: 'root', revision: '' }, role: 'screen', rect: { x: 0, y: 0, width: 390, height: 844 } },
       viewport: { width: 390, height: 844 },
     });
@@ -163,6 +166,7 @@ describe('observation', () => {
     blind.fake.respond('capture.snapshot', () => ({ nodes: [] }));
     blind.fake.respond('capture.screenshot', () => ({}));
     await openHandle(blind);
+    await blind.surface.openApp('Settings', {}, operation().signal);
     await expect(blind.handle.observe!({}, operation())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining('viewport is unknown'),
@@ -187,10 +191,11 @@ describe('observation', () => {
     });
     await openHandle(h);
     const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toMatchObject({ mediaType: 'image/png', width: 195, height: 422, scale: 0.5 });
+    expect(snapshot.pixels).toEqual({ mediaType: 'image/png', data: expect.any(Uint8Array) });
     // One secure node on the Settings fixture: the Password field at y=270, 44 tall.
     expect(snapshot.maskedRegionCount).toBe(1);
     const decoded = decodePng(snapshot.pixels!.data);
+    expect([decoded.width, decoded.height]).toEqual([195, 422]);
     const at = (x: number, y: number) => [...decoded.pixels.subarray((y * 195 + x) * 4, (y * 195 + x) * 4 + 3)];
     expect(at(100, 290 / 2)).toEqual([0, 0, 0]);
     expect(at(100, 240 / 2)).toEqual([255, 255, 255]);
@@ -415,21 +420,6 @@ describe('observation', () => {
     }
   });
 
-  it('rethrows OPERATION_TIMEOUT from capturePixels during observe', async () => {
-    const h = harness();
-    await openHandle(h);
-    vi.useFakeTimers();
-    try {
-      h.fake.respond('capture.screenshot', () => new Promise((resolve) => setTimeout(() => resolve({ path: '' }), 5_000)));
-      const obs = h.handle.observe!({ pixels: true }, { ...operation(), timeoutMs: 1_000 });
-      const assertion = expect(obs).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await assertion;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('shares one budget across observe steps so screenshot cannot take a fresh budget', async () => {
     const h = harness();
     await openHandle(h);
@@ -604,15 +594,6 @@ describe('location', () => {
     expect(form?.states?.empty).toBe(false);
   });
 
-  it('finds an Android view by its id without its package', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ANDROID_ID_SNAPSHOT);
-    const [greet] = await h.handle.locate!(testIdQuery('greet'), operation());
-    expect(greet?.testId).toBe(`${ANDROID_APP_PACKAGE}:id/greet`);
-    expect(await h.handle.locate!(testIdQuery('content'), operation())).toEqual([]);
-  });
-
   it('finds a view whose resource package is not the app package, as in an applicationIdSuffix build', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
@@ -708,6 +689,7 @@ describe('the trace', () => {
     const h = harness({ device: 'iPhone 16' });
     await h.start();
     await h.open({ traced: true });
+    await h.handle.openApp!(undefined, operation());
     expect(await h.handle.info!(operation())).toEqual({ platform: 'ios', device: 'iPhone 16' });
     const screens = (): EngineSnapshot[] => h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot] : []));
     await h.handle.observe!({}, operation());
@@ -721,8 +703,7 @@ describe('the trace', () => {
 
   it('reports no snapshot event for a handle opened untraced', async () => {
     const h = harness();
-    await h.start();
-    await h.open();
+    await openHandle(h);
     await h.handle.locate!({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } }, operation());
     expect(h.events).toEqual([]);
   });

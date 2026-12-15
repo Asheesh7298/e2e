@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createAgentDeviceClient } from 'agent-device';
 import { expect, it } from 'vitest';
-import { obj, type EngineCall } from '@e2e-dev/core/engine';
+import type { EngineCall } from '@e2e-dev/core/engine';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import type { AgentDeviceClient, MobileOptions } from '../../src/options.ts';
 import type { MobileHandle } from '../../src/handle.ts';
@@ -13,8 +13,8 @@ import { deviceOn, PROJECT_ROOT, stepFactory } from '../helpers/harness.ts';
 /** A worker on the one scripted device, its handle open, and a way to end both. */
 async function opened(options: MobileOptions, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
   const engine = buildEngine(mobileRuntime(options, () => client));
-  const worker = await engine.start({
-    app: { declared: obj({ bundleId }) },
+  const worker = await engine.start!({
+    app: { declared: { bundleId } },
     projectRoot: PROJECT_ROOT,
     worker: { binding: {}, session: 'input-cancel', runId: 'run', targetName: options.platform },
     headed: false,
@@ -63,7 +63,7 @@ it.each(['caller abort', 'input deadline', 'context.device abort'] as const)('ca
   const operation: EngineCall = { signal: controller.signal, timeoutMs: reason === 'input deadline' ? 100 : 30000, origin: 'test' };
   const { handle, dispose } = await opened({ platform: 'ios', transition: 0, settle: false }, client, 'Settings');
   try {
-    await handle.restart!(operation);
+    await handle.openApp!({ restart: true }, operation);
     let pressing: Promise<void>;
     if (reason === 'context.device abort') {
       const device = deviceOn(handle, stepFactory(controller.signal));
@@ -113,7 +113,7 @@ it('cancels a hardware button press still pending when the input budget runs out
   const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 30000, origin: 'test' };
   const { handle, dispose } = await opened({ platform: 'android', transition: 0, settle: false }, client, 'com.android.settings');
   try {
-    await handle.restart!(operation);
+    await handle.openApp!({ restart: true }, operation);
     const device = deviceOn(handle, stepFactory(new AbortController().signal, 100));
     const rejected = expect(device.pressButton('power')).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     await started;

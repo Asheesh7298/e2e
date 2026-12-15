@@ -11,7 +11,8 @@
  * corrupt the protocol.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
@@ -209,14 +210,12 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(tools.find((tool) => tool.name === 'open_session')?.inputSchema).toMatchObject({ properties: { target: {}, config: {}, headed: { type: 'boolean' } } });
     expect(client.getInstructions()).toContain('call {tool, args} runs one of those tools');
     expect(client.getInstructions()).toContain('Several sessions can be open at once');
-    expect(client.getInstructions()).toContain('Before you write or edit a test, read the writing-tests guide: the resource e2e://guide/writing-tests, or npx e2e guide writing-tests in a shell.');
+    expect(client.getInstructions()).toContain('Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.');
 
     const { resources } = await client.listResources();
-    expect(resources.map((resource) => resource.uri)).toEqual(
-      expect.arrayContaining(['e2e://guide', 'e2e://guide/mcp', 'e2e://guide/writing-tests']),
-    );
-    const guide = await client.readResource({ uri: 'e2e://guide/mcp' });
-    expect((guide.contents[0] as { text: string }).text).toContain('# Driving the app over MCP');
+    expect(resources.map((resource) => resource.uri)).toEqual(['e2e://guide']);
+    const guide = await client.readResource({ uri: 'e2e://guide' });
+    expect((guide.contents[0] as { text: string }).text).toContain('# e2e');
   });
 
   it('refuses tools and call before a session is open', async () => {
@@ -252,7 +251,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(opened.text).toContain(`App: ${app.url}/`);
     expect(opened.text).toContain('Credentials: "admin" (username "admin", password secret "admin.password")');
     expect(opened.text).toContain('Tools (run one with call {tool, args}; tools {tool} shows a tool\'s arguments):');
-    expect(opened.text).toContain('Before you write or edit a test, read the writing-tests guide: the resource e2e://guide/writing-tests, or npx e2e guide writing-tests in a shell.');
+    expect(opened.text).toContain('Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.');
     expect(catalogNames(opened.text).toSorted()).toEqual([
       'observe',
       'tap',
@@ -375,12 +374,12 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(afterFill.images).toBe(1);
     expect(afterFill.text).not.toContain('admin-pass');
 
-    // With a path, the masked capture app.screenshot keeps is saved there, relative to the project root, beside the attached image.
+    // With a path, the masked capture screen.screenshot keeps is saved there, relative to the project root, beside the attached image.
     const saved = await call('screenshot', { path: 'shots/after-fill.png' });
     expect(saved.isError, saved.text).toBe(false);
     expect(saved.images).toBe(1);
     const file = /^Saved to (.+)$/m.exec(saved.text)?.[1];
-    expect(file).toMatch(/[\\/]shots[\\/]after-fill\.png$/);
+    expect(file).toBe(path.join(realpathSync.native(project.dir), 'shots', 'after-fill.png'));
     expect(readFileSync(file!).subarray(1, 4).toString()).toBe('PNG');
     const notPng = await call('screenshot', { path: 'shots/after-fill.jpg' });
     expect(notPng.isError).toBe(true);
@@ -391,6 +390,18 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
       expect(refused.text, outside).toContain('POLICY_DENIED');
     }
     expect(existsSync(path.join(project.dir, '..', 'outside.png'))).toBe(false);
+    // On Windows, `.e2e` also has an 8.3 short name such as `E2E~1`, which starts with no dot.
+    // `%~sI` is the whole short path; its last segment is the short name.
+    const e2eShort = process.platform === 'win32' && existsSync(path.join(project.dir, '.e2e'))
+      ? path.basename(execFileSync('cmd.exe', ['/d', '/c', 'for %I in (.e2e) do @echo %~sI'], { cwd: project.dir, encoding: 'utf8' }).trim())
+      : '';
+    if (e2eShort !== '' && !e2eShort.startsWith('.')) {
+      const refused = await call('screenshot', { path: `${e2eShort}/shot.png` });
+      expect(refused.isError, refused.text).toBe(true);
+      expect(refused.text).toContain('POLICY_DENIED');
+      expect(refused.text).toContain('hidden');
+      expect(existsSync(path.join(project.dir, '.e2e', 'shot.png'))).toBe(false);
+    }
 
     for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'view-source:file:///etc/passwd', 'VIEW-SOURCE:http://example.test/', 'about:srcdoc']) {
       const denied = await call('navigate', { url });
@@ -463,7 +474,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(opened.text).toMatch(/\n\nScreen: revision b\d+, path \/echo, \d+ nodes, not listed\..*$/);
     expect((await call('observe')).text).toContain('textbox "Token"');
     const drafted = await call('test_lines');
-    expect(drafted.text.split('\n').filter((line) => line.startsWith('await '))).toEqual(['await app.open("/echo");']);
+    expect(drafted.text.split('\n').filter((line) => line.startsWith('await '))).toEqual(['await screen.navigate("/echo");']);
     const closed = await invoke('close_session');
     expect(closed.isError, closed.text).toBe(false);
   });
@@ -541,6 +552,9 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     const opened = await invoke('open_session', { config: 'custom.config.ts', target: 'kiosk' });
     expect(opened.isError, opened.text).toBe(false);
     expect(opened.text).toContain('platform kiosk, engine fake');
+    // With no app.url nothing opens the kiosk until a navigate does.
+    expect(opened.text).toContain('No screen to show: target "kiosk" has no app.url');
+    expect((await call('navigate', { url: 'https://kiosk.example.com/' })).isError).toBe(false);
     expect((await call('observe')).text).toContain('button "Start order"');
     expect(opened.text).toContain('- seed_data {tenant}: Seed a tenant with demo data.');
     expect(opened.text).toContain('- count_nodes: Count the nodes on screen. [read-only]');

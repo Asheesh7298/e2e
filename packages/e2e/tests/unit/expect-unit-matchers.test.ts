@@ -829,7 +829,7 @@ describe('resolves and rejects inside a test', () => {
       await e2eExpect.soft(Promise.resolve(1)).rejects.toThrow();
       await e2eExpect.soft(Promise.resolve(1)).resolves.toBe(1);
       vexpect(await e2eExpect.soft(Promise.resolve('x')).resolves.toMatchSchema(z.number())).toBeUndefined();
-      vexpect(soft.close()?.message.split('\n').slice(0, 4)).toEqual([
+      vexpect(soft.close(String)?.message.split('\n').slice(0, 4)).toEqual([
         '4 soft assertions failed',
         '1. expected 1 to be 2',
         '2. expected 1 not to be 1',
@@ -838,16 +838,5 @@ describe('resolves and rejects inside a test', () => {
     } finally {
       end.abort();
     }
-  });
-});
-
-describe('the new matchers under expect.poll', () => {
-  it('re-reads until a strict or instance matcher holds', async () => {
-    let reads = 0;
-    const read = (): unknown => (++reads < 3 ? { id: 1, note: undefined } : { id: 1 });
-    await e2eExpect.poll(read, { intervals: [1] }).toStrictEqual({ id: 1 });
-    vexpect(reads).toBe(3);
-    await e2eExpect.poll(() => [{ sku: 'a' }], { intervals: [1] }).toContainEqual({ sku: 'a' });
-    await e2eExpect.poll(() => new Order(1), { intervals: [1] }).toBeInstanceOf(Order);
   });
 });

@@ -62,6 +62,8 @@ describe('perform', () => {
       // Space is typed like a character, the unfocused field tapped first.
       ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
       ['interactions.type', { text: ' ' }],
+      // The node swipe re-reads the screen for the keyboard-aware region.
+      ['capture.snapshot', { interactiveOnly: false }],
       ['interactions.swipe', { from: { x: 195, y: 620 }, to: { x: 195, y: 420 } }],
       // The root swipe is the viewport swipe: agent-device's whole-screen scroll at its default amount, settled like a tap.
       ['interactions.scroll', { direction: 'up', settle: true, settleQuietMs: 150 }],
@@ -246,6 +248,78 @@ describe('perform', () => {
   });
 
   it.each([
+    ['iOS', { type: 'TextField', enabled: false }],
+    ['Android', { type: 'android.widget.EditText', enabled: false }],
+    ['unclassified iOS', { type: 'Other', value: 'Grace', enabled: false }],
+  ] as const)('refuses a character, Space, and Enter on a disabled %s field without focus, so none reaches the field that kept focus', async (_platform, field) => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, label: 'Code', value: '42', ...field },
+      ],
+    }));
+    await openHandle(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    for (const key of ['a', 'Enter', 'Space']) {
+      await expect(h.handle.perform!(code.ref, { kind: 'press', key }, operation())).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining(', which a tap does not focus'),
+      });
+    }
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
+  });
+
+  it('sends Enter on a disabled button to the focused field, as before, since it is no field', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Search', value: 'abc', focused: true },
+        { ref: 'e3', index: 2, parentIndex: 0, depth: 1, type: 'Button', label: 'Done', enabled: false },
+      ],
+    }));
+    await openHandle(h);
+    const done = await observed(h, 'Done');
+    const before = h.fake.calls.length;
+    await h.handle.perform!(done.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
+  });
+
+  it('taps a read-only Android field before Enter, since the tap may focus it', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Code', value: '42', editable: false },
+      ],
+    }));
+    await openHandle(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    await h.handle.perform!(code.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['interactions.press', 'command.keyboard']);
+  });
+
+  it('sends Enter to a disabled field that already holds focus, as before', async () => {
+    const h = harness();
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'TextField', label: 'Code', value: '42', enabled: false, focused: true },
+      ],
+    }));
+    await openHandle(h);
+    const code = await observed(h, 'Code');
+    const before = h.fake.calls.length;
+    await h.handle.perform!(code.ref, { kind: 'press', key: 'Enter' }, operation());
+    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
+  });
+
+
+  it.each([
     ['Enter', 'command.keyboard', { action: 'enter' }],
     ['Backspace', 'interactions.type', { text: '\b' }],
     ['Space', 'interactions.type', { text: ' ' }],
@@ -354,9 +428,11 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(await location(h)).toBe('com.apple.Preferences');
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'other.app' }));
     expect(await location(h)).toBe('other.app / General');
-    // Nothing pinned, nothing opened, no title: no location, and never an invented URL.
-    const cold = harness({}, false);
+    // An OS-routed link can open an app without reporting its identity.
+    const cold = harness({ platform: 'android' }, false);
     await openHandle(cold);
+    cold.fake.respond('apps.open', () => ({}));
+    await cold.handle.navigate!({ url: 'https://example.test' }, operation());
     cold.fake.respond('capture.snapshot', () => ({ nodes: [{ ref: '@e1', type: 'button', rect: { x: 0, y: 0, width: 10, height: 10 } }] }));
     expect(await location(cold)).toBeUndefined();
   });
@@ -450,7 +526,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
       expect(opened).toBe(false);
       finishCapture!();
       await next;
-      await h.handle.restart!(operation());
+      await h.handle.openApp!({ restart: true }, operation());
       expect(opened).toBe(true);
       expect(temporaryFilesRemoved).toBe(true);
     } finally {
@@ -491,7 +567,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(nextDone).toBe(false);
     release!();
     await next;
-    await h.handle.restart!(operation());
+    await h.handle.openApp!({ restart: true }, operation());
     expect(openedAfterSettle).toBe(true);
 
     // A command that never settles fails the launch within its budget instead of racing it.
