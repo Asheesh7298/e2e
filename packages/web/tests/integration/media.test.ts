@@ -108,7 +108,7 @@ describe('media emulation', () => {
     try {
       await openMedia(engine);
       expect(await forced()).toBe(true);
-      await engine.handle.restart(operation());
+      await engine.handle.openApp({ restart: true }, operation());
       await openMedia(engine);
       expect(await forced()).toBe(true);
       // A change leaves the other features as they were.
