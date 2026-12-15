@@ -160,8 +160,8 @@ test.afterEach(() => {
   test.skip(true, 'too late');
 });
 
-test('skips in its afterEach', async ({ app }) => {
-  await app.open('/');
+test('skips in its afterEach', async ({ screen }) => {
+  await screen.navigate('/');
 });
 `;
 
@@ -334,6 +334,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
     it('refuses test.skip() from an afterEach at close_session with INVALID_ARGUMENT', async () => {
       const opened = await invoke('open_session', { test: 'tests/late-skip.e2e.ts' });
       expect(opened.isError, opened.text).toBe(false);
+      expect(opened.text).toMatch(/^Test "skips in its afterEach" .* passed/);
       const closed = await invoke('close_session');
       expect(closed.text).toContain('Cleanup (afterEach): INVALID_ARGUMENT: test.skip() cannot skip a test from an afterEach hook or a fixture teardown');
       expect(closed.text).not.toContain('[object Object]');
@@ -342,6 +343,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
     it('names test.fixme() when it refuses one from an afterEach at close_session', async () => {
       const opened = await invoke('open_session', { test: 'tests/late-fixme.e2e.ts' });
       expect(opened.isError, opened.text).toBe(false);
+      expect(opened.text).toMatch(/^Test "skips in its afterEach" .* passed/);
       const closed = await invoke('close_session');
       expect(closed.text).toContain('Cleanup (afterEach): INVALID_ARGUMENT: test.fixme() cannot skip a test from an afterEach hook or a fixture teardown');
     });
