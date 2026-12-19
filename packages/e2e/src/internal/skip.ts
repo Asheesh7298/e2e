@@ -133,12 +133,15 @@ export function skipRunningTest(
 }
 
 /**
- * What a skip thrown from an afterEach hook or a fixture teardown becomes
- * after a test that did not skip: the attempt's verdict is already reached
- * there, as for a late `test.fail()`. After a skipped test the skip agrees
- * with the verdict, and the caller records nothing.
+ * Records what an afterEach hook or a fixture teardown threw. A skip thrown
+ * after a test that did not skip comes too late: the attempt's verdict is
+ * already reached there, as for a late `test.fail()`, so it is recorded as an
+ * error. After a skipped test (`agrees`) the skip matches the verdict and
+ * nothing is recorded.
  */
-export function lateSkipError(skip: CaughtRuntimeSkip): TestError {
-  const call = skip.cause === 'fixme' ? 'test.fixme()' : 'test.skip()';
-  return new TestError('INVALID_ARGUMENT', `${call} cannot skip ${LATE_VERDICT}; call it in the test body or a beforeEach hook`);
+export function recordTeardownThrow(cause: unknown, agrees: boolean, record: (failure: unknown) => void): void {
+  if (!isRuntimeSkip(cause)) return record(cause);
+  if (agrees) return;
+  const call = cause.cause === 'fixme' ? 'test.fixme()' : 'test.skip()';
+  record(new TestError('INVALID_ARGUMENT', `${call} cannot skip ${LATE_VERDICT}; call it in the test body or a beforeEach hook`));
 }

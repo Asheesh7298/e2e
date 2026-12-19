@@ -27,7 +27,7 @@ import {
   classifyError, ConfigurationError, E2EError, InfrastructureError, serializeError, TestError, TestTimeoutError, type ErrorPhase, type SerializedError,
 } from '@e2e-dev/core/lib/internal/errors';
 import { lateExpectedFailureError, type ExpectedFailureInfo } from '../internal/expected-failure.ts';
-import { attemptStep, isRuntimeSkip, lateSkipError, type CaughtRuntimeSkip } from '../internal/skip.ts';
+import { attemptStep, isRuntimeSkip, recordTeardownThrow, type CaughtRuntimeSkip } from '../internal/skip.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
 import { Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
@@ -522,8 +522,7 @@ export function createStandaloneTestRun(env: AutomationSession, test: Standalone
             await runHook(hook.label, hook.run, new AttemptTimeout(budget, config.cleanupTimeout, steps), () => hookAbort.abort());
           } catch (cause) {
             // As in a run's attempt: a skip after a skipped test agrees with it.
-            if (!isRuntimeSkip(cause)) errors.push(serialize(cause, 'afterEach'));
-            else if (!started.skipped || errors.length > 0) errors.push(serialize(lateSkipError(cause), 'afterEach'));
+            recordTeardownThrow(cause, started.skipped && errors.length === 0, (late) => errors.push(serialize(late, 'afterEach')));
           }
         }
         for (const cause of await guests.settlePhase(env.settle())) errors.push(serialize(cause, 'afterEach'));
