@@ -294,9 +294,36 @@ function representedAttempts(views: readonly AttemptView[], verdict: AttemptView
   };
 }
 
+/** An interruption belongs to the final attempt, even if an earlier attempt determined the verdict. */
+function resultMessage(result: ReportResult, status: CtrfStatus, final: AttemptView, represented: AttemptView | undefined): string | undefined {
+  if (result.status === 'skipped') return skippedMessage(result);
+  if (result.status === 'interrupted') return `interrupted: ${final.error?.message ?? 'the run was stopped'}`;
+  if (status === 'failed') return represented?.error?.message ?? result.status;
+  return undefined;
+}
+
+/**
+ * mergeSetups appends histories in shard order. The first matching shard
+ * explains the verdict without counting independent runs as retries.
+ */
+function setupHistory(result: ReportResult): ReportResult {
+  if (result.kind !== 'setup' || result.attempts[0]?.shard === undefined) return result;
+  let start = 0;
+  for (const [index, attempt] of result.attempts.entries()) {
+    if (attempt.shard === result.attempts[index + 1]?.shard) continue;
+    const attempts = result.attempts.slice(start, index + 1);
+    // A folded shard can include several runs, even after an earlier pass.
+    const last = attempts.findLast(({ status }) => status !== 'interrupted')?.status ?? 'interrupted';
+    const flaky = last === 'passed' && attempts.some(({ status }) => status === 'failed' || status === 'timed-out');
+    if ((flaky ? 'flaky' : last) === result.status) return { ...result, attempts };
+    start = index + 1;
+  }
+  return { ...result, attempts: [] };
+}
+
 /** A result as one CTRF test standing for its verdict attempt, with the attempts it ran before that as `retryAttempts`. */
 function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSerialGroup>, options: CtrfReportOptions, clean: Clean): CtrfTest {
-  const view = outcome(result, groups);
+  const view = outcome(setupHistory(result), groups);
   const { before, represented, after } = representedAttempts(view.attempts, view.verdict);
   const agent = result.agent === 'default' ? '' : ` [${result.agent}]`;
   const status = resultStatus(result.status);
@@ -308,15 +335,8 @@ function renderResult(result: ReportResult, groups: ReadonlyMap<string, ReportSe
   // The represented attempt's mark: a retry the run cut after it set none of its own.
   const expected = result.attempts.find((attempt) => attempt.id === represented?.id)?.expectedFailure;
   const error = represented?.error;
-  const message =
-    result.status === 'skipped'
-      ? clean(skippedMessage(result))
-      : result.status === 'interrupted'
-        ? clean(`interrupted: ${view.final.error?.message ?? 'the run was stopped'}`)
-        : status === 'failed'
-          ? // A result with no error of its own (a test that vanished before it ran) says its status, as `junit` does.
-            clean(error?.message ?? result.status)
-          : undefined;
+  const reason = resultMessage(result, status, view.final, represented);
+  const message = reason === undefined ? undefined : clean(reason);
   const files = represented === undefined ? [] : attachments(represented, options, clean);
   const steps = represented?.steps ?? [];
   const extra = {

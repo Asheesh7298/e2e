@@ -26,6 +26,7 @@ import { codedMessage, ConfigurationError, errorMessage, InfrastructureError } f
 import { describeIssue } from '@e2e-dev/core/lib/internal/standard-schema';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import type { StandardSchemaV1 } from '@e2e-dev/core/lib/types';
+import { isPromiseLike } from '../internal/promise-like.ts';
 import { sessionHints, type SessionGateway } from './surface.ts';
 import type { ToolContract } from './tool-contract.ts';
 
@@ -82,7 +83,9 @@ export function errorResult(cause: unknown): McpToolResult {
  * testing agent, so the result keeps it; its lead (`tap #n9 failed:
  * LOCATOR_NOT_FOUND: …`) carries the code.
  */
-export function actionResult(name: string, result: McpToolResult): McpToolResult {
+export function actionResult(name: string, result: McpToolResult, recordedFailure: boolean): McpToolResult {
+  if (!GRAMMAR_TOOL_NAMES.has(name)) return result;
+  if (recordedFailure) return { ...result, isError: true };
   const lead = result.content.find((part) => part.type === 'text');
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
 }
@@ -157,7 +160,7 @@ const CATALOG_SENTENCE_MAX = 160;
 export function toolJsonSchema(tool: ToolSet[string]): JSONSchema7 {
   const sdk = loadedAiSdk();
   const raw = sdk === undefined ? standardJsonSchema(tool.inputSchema) : sdk.asSchema(tool.inputSchema).jsonSchema;
-  if (raw === undefined || typeof (raw as PromiseLike<JSONSchema7>).then === 'function') return { type: 'object' };
+  if (raw === undefined || isPromiseLike(raw)) return { type: 'object' };
   const { $schema: _draft, ...schema } = raw as JSONSchema7;
   return schema;
 }

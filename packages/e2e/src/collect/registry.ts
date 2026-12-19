@@ -14,9 +14,11 @@ import { registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { expectedFailureOption, markRunningTestExpectedToFail } from '../internal/expected-failure.ts';
 import { setRunningTestTimeout, slowRunningTest } from '../internal/test-timeout.ts';
 import { runTestStep } from '../internal/test-step.ts';
+import { readCondition } from '../internal/condition.ts';
+import { isPromiseLike } from '../internal/promise-like.ts';
 import { fixmeReason, parseModifierCall, skipRunningTest } from '../internal/skip.ts';
 import { formatEachTitle, readRows } from './each.ts';
-import { unknownKeyMessage } from '@e2e-dev/core/lib/internal/options';
+import { isPlainObject, unknownKeyMessage } from '@e2e-dev/core/lib/internal/options';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 import { fixtureNames, type FixtureUserFn } from './fixture-names.ts';
 import { checkDeclaredFixtures, describeFixture, describeUser } from './fixture-plan.ts';
@@ -336,25 +338,6 @@ class Collector {
     });
     this.declarationCounter += 1;
   }
-}
-
-/**
- * The truthiness of a `skipIf` or `runIf` condition. A Promise is always
- * truthy, so an unawaited async check would decide nothing; it throws.
- */
-function readCondition(api: string, condition: unknown): boolean {
-  if (isPromiseLike(condition)) {
-    throw new CollectionError(`${api} got a Promise as its condition; await it before the call`);
-  }
-  return Boolean(condition);
-}
-
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { then?: unknown }).then === 'function'
-  );
 }
 
 /** Canonical group-tree walk: the enclosing groups of a node, outermost first. */
@@ -694,6 +677,11 @@ export async function collectModule(
   return collector.close();
 }
 
+/** The error a `skipIf` or `runIf` condition that cannot be read throws: the call is made at collection. */
+function collectionError(message: string): CollectionError {
+  return new CollectionError(message);
+}
+
 function requireCollector(api: string): Collector {
   const collector = collectorSlot.get(globalThis);
   if (collector === undefined) {
@@ -834,12 +822,7 @@ function validateFixtureDefinitions(
   definitions: unknown,
   chain: readonly FixtureDefinition[],
 ): FixtureDefinition[] {
-  const isPlainRecord =
-    typeof definitions === 'object' &&
-    definitions !== null &&
-    !Array.isArray(definitions) &&
-    (Object.getPrototypeOf(definitions) === Object.prototype || Object.getPrototypeOf(definitions) === null);
-  if (!isPlainRecord) {
+  if (Array.isArray(definitions) || !isPlainObject(definitions)) {
     throw new CollectionError(
       'test.extend() takes a plain object of fixture definitions, one function per fixture name',
     );
@@ -876,6 +859,18 @@ function fixtureDefinition(name: string, entry: unknown): Pick<FixtureDefinition
     throw new CollectionError(`test.extend(): fixture "${name}" auto must be true or false, got ${describeValue(auto)}`);
   }
   return { fn: entry[0] as FixtureFn<object, unknown>, scope: scope as FixtureScope | undefined, auto };
+}
+
+/** Explicit modifiers override the test's own skip setting, preserving its reason for a conditional skip. */
+function registrationMode(skip: boolean | 'fixme' | 'todo' | undefined, given: TestOptions): { mode: TestMode; options: TestOptions } {
+  if (typeof skip === 'string') {
+    return { mode: skip, options: { ...given, skip: skip === 'fixme' ? fixmeReason() : 'todo' } };
+  }
+  if (skip === true) {
+    const reason = typeof given.skip === 'string' && given.skip !== '' ? given.skip : true;
+    return { mode: 'skip', options: { ...given, skip: reason } };
+  }
+  return { mode: given.skip ? 'skip' : 'normal', options: given };
 }
 
 /**
@@ -916,14 +911,7 @@ function createTestAPI(
           'set skip on the serial describe instead',
       );
     }
-    const options = typeof skip === 'string'
-      ? { ...given, skip: skip === 'fixme' ? fixmeReason() : 'todo' }
-      : skip === true
-        ? { ...given, skip: typeof given.skip === 'string' && given.skip !== '' ? given.skip : true }
-        : given;
-    const mode: TestMode = typeof skip === 'string'
-      ? skip
-      : options.skip ? 'skip' : 'normal';
+    const { mode, options } = registrationMode(skip, given);
     return collector.registerTest('test', mode, title, options, [], fn, chain, namedBy, frames);
   };
   /** The `test()` call forms. */
@@ -1001,8 +989,8 @@ function createTestAPI(
   });
 
   const api: TestAPI = Object.assign(testFunction, {
-    skip(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    skip(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return registrar('test.skip()', true)(call.title, call.fn as TestBody);
       }
@@ -1015,16 +1003,16 @@ function createTestAPI(
       }
       return registerOne('test.todo()', 'todo', title, {}, () => {});
     },
-    fixme(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    fixme(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return registrar('test.fixme()', 'fixme')(call.title, call.fn as TestBody);
       }
       skipRunningTest('test.fixme', call.condition, fixmeReason(call.reason));
       return undefined;
     },
-    fail(first?: string | boolean, second?: TestBody | string): TestCase | undefined {
-      const call = parseModifierCall(first, second);
+    fail(...args: [first?: string | boolean, second?: TestBody | string]): TestCase | undefined {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         return activeCollector('test.fail()').registerTest('test', 'normal', call.title, { fail: true }, [], call.fn as TestBody, chain);
       }
@@ -1034,8 +1022,8 @@ function createTestAPI(
     setTimeout(timeout: number): void {
       setRunningTestTimeout(timeout);
     },
-    slow(first?: string | boolean, second?: TestBody | string): void {
-      const call = parseModifierCall(first, second);
+    slow(...args: [first?: string | boolean, second?: TestBody | string]): void {
+      const call = parseModifierCall(args);
       if (call.kind === 'register') {
         throw new CollectionError(
           'test.slow() takes no test: call test.slow() inside the test body to triple its timeout, or pass { timeout } as the test option',
@@ -1045,10 +1033,10 @@ function createTestAPI(
     },
     step: runTestStep,
     skipIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.skipIf()', readCondition('test.skipIf()', condition));
+      return registrar('test.skipIf()', readCondition('test.skipIf()', condition, collectionError));
     },
     runIf(condition: unknown): TestRegistrar<object> {
-      return registrar('test.runIf()', !readCondition('test.runIf()', condition));
+      return registrar('test.runIf()', !readCondition('test.runIf()', condition, collectionError));
     },
     each(rows: unknown): EachRegistrar<unknown[]> {
       return eachRegistrar('test.each()', readRows('test.each()', rows), true);
