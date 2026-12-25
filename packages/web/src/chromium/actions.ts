@@ -160,7 +160,7 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
 
 async function sendOp<K extends keyof NodeOps>(
   budget: CallBudget,
-  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
+  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string; readonly world?: 'main' },
   name: K,
   ...args: Parameters<NodeOps[K]>
 ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
@@ -168,7 +168,7 @@ async function sendOp<K extends keyof NodeOps>(
   try {
     const dispatch = <T>(input: () => Promise<T>): Promise<T> => budget.send(input);
     return 'objectId' in target
-      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch)
+      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch, target.world)
       : await target.page.callRegistryOp(target.frameId, target.registryId, name, args, dispatch);
   } catch (cause) {
     if (!alreadySent && isPreMutationDetached(cause)) budget.withdraw();
@@ -758,6 +758,10 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   const { carried } = upload;
   if (carried !== undefined) {
     const inDirectory = input.page.isolatedEngine && carried.some((file) => file.relativePath !== undefined);
+    if (inDirectory && input.page.browser === 'webkit') {
+      await sendOp(budget, { ...input, world: 'main' }, 'setFiles', carried, inDocument);
+      return;
+    }
     const attached = await sendOp(budget, input, 'setFiles', carried, inDocument, !inDirectory);
     if (attached === undefined) return;
     const stamped = await input.page.callOnMainWorldNode<boolean>(input.frameId, input.objectId, SET_RELATIVE_PATHS, [attached], (send) => budget.send(send));
