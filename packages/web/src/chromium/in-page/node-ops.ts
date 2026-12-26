@@ -781,6 +781,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
   const bodyGivesOverflow = (rootStyle: CSSStyleDeclaration, bodyStyle: CSSStyleDeclaration): boolean =>
     rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && !contained(rootStyle) && !contained(bodyStyle);
+  const clippingAncestors = (target: Element): ReadonlyArray<readonly [Element, CSSStyleDeclaration]> => {
+    const found: Array<readonly [Element, CSSStyleDeclaration]> = [];
+    let position = getComputedStyle(target).position;
+    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
+      const style = getComputedStyle(parent);
+      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
+      position = style.position;
+      found.push([parent, style]);
+    }
+    return found;
+  };
   const clippedRect = (
     target: Element,
     box: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number },
@@ -839,13 +850,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (within !== null) clip(within, getComputedStyle(within), true);
       return { left, top, right, bottom };
     }
-    let position = getComputedStyle(target).position;
-    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
-      const style = getComputedStyle(parent);
-      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
-      position = style.position;
-      clip(parent, style);
-    }
+    for (const [parent, style] of clippingAncestors(target)) clip(parent, style);
     return { left, top, right, bottom };
   };
   const scrollChain = (target: Element): Element[] => {
@@ -1559,6 +1564,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const port = (at: Element | undefined): Element | null => at === undefined || at === root ? null : at;
         const [block, inline] = aligns(rect, port(chain[0]));
         scroll(target, block, rect, inline, 'nearest');
+        for (const [at, style] of clippingAncestors(target)) {
+          if (at === root) break;
+          if (!(at instanceof HTMLElement) || at.offsetWidth === 0 || at.offsetHeight === 0) continue;
+          const outer = elRect(at);
+          const shown = elRect(target);
+          const scaleX = outer.width / at.offsetWidth;
+          const scaleY = outer.height / at.offsetHeight;
+          const offset = (overflow: string, range: number, low: number, high: number, start: number, size: number): number =>
+            /hidden|auto|scroll|overlay/.test(overflow) && range > 0 && (high <= start || low >= start + size) ? (low + high - size) / 2 - start : 0;
+          const dx = offset(style.overflowX, at.scrollWidth - at.clientWidth, shown.left, shown.right, outer.left + at.clientLeft * scaleX, at.clientWidth * scaleX);
+          const dy = offset(style.overflowY, at.scrollHeight - at.clientHeight, shown.top, shown.bottom, outer.top + at.clientTop * scaleY, at.clientHeight * scaleY);
+          if (dx !== 0 || dy !== 0) at.scrollBy({ left: dx / scaleX, top: dy / scaleY, behavior: 'instant' });
+        }
         const settled = elRect(target);
         const [outerBlock, outerInline] = aligns(settled);
         const holds = chain.map((at) => {
