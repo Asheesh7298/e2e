@@ -789,12 +789,22 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
   const bodyGivesOverflow = (rootStyle: CSSStyleDeclaration, bodyStyle: CSSStyleDeclaration): boolean =>
     rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && !contained(rootStyle) && !contained(bodyStyle);
+  const holdsFixed = (style: CSSStyleDeclaration): boolean => {
+    const changes = style.willChange.split(',').map((change) => change.trim());
+    if ([style.filter, style.backdropFilter].some((value) => value !== 'none') || changes.some((change) => change === 'filter' || change === 'backdrop-filter')) return true;
+    if (style.display === 'inline') return false;
+    return [style.transform, style.translate, style.rotate, style.scale, style.perspective].some((value) => value !== 'none') ||
+      /layout|paint|strict|content/.test(style.contain) ||
+      changes.some((change) => ['transform', 'translate', 'rotate', 'scale', 'perspective'].includes(change)) ||
+      style.contentVisibility !== 'visible';
+  };
+  const containsFrom = (position: string, style: CSSStyleDeclaration): boolean => (position === 'fixed' ? holdsFixed(style) : position !== 'absolute' || style.position !== 'static');
   const clippingAncestors = (target: Element): ReadonlyArray<readonly [Element, CSSStyleDeclaration]> => {
     const found: Array<readonly [Element, CSSStyleDeclaration]> = [];
     let position = getComputedStyle(target).position;
-    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
+    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null; parent = inTopLayer(parent) ? null : flatParent(parent)) {
       const style = getComputedStyle(parent);
-      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
+      if (style.display === 'contents' || !containsFrom(position, style)) continue;
       position = style.position;
       found.push([parent, style]);
     }
@@ -866,10 +876,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     const doc = ownerDocOf(target);
     const root = doc.scrollingElement;
     let position = getComputedStyle(target).position;
-    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null && position !== 'fixed'; parent = inTopLayer(parent) ? null : flatParent(parent)) {
+    for (let parent = inTopLayer(target) ? null : flatParent(target); parent !== null; parent = inTopLayer(parent) ? null : flatParent(parent)) {
       if (parent === doc.documentElement) break;
       const style = getComputedStyle(parent);
-      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) continue;
+      if (style.display === 'contents' || !containsFrom(position, style)) continue;
       position = style.position;
       if (parent === root || (parent === doc.body && bodyGivesOverflow(getComputedStyle(doc.documentElement), style))) continue;
       if ([style.overflowX, style.overflowY].some((overflow) => overflow !== 'visible' && overflow !== 'clip')) chain.push(parent);
