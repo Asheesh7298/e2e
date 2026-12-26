@@ -1366,26 +1366,33 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const guards = pressGuards();
       guards.get(element)?.stop();
       const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu'];
+      const moves = ['pointermove', 'mousemove'];
+      const readiness = (): Readiness => (isNativelyDisabled(labelled(element)) ? { ok: false, reason: 'it is disabled' } : ops.checkEnabled(false));
+      let enabled = readiness();
       const guard: { verdict: Readiness | undefined; blocked: number; readonly stop: () => void } = {
         verdict: undefined,
         blocked: 0,
         stop: () => {
+          for (const target of [view, element]) for (const type of moves) EventTarget.prototype.removeEventListener.call(target, type, approach);
           for (const type of types) EventTarget.prototype.removeEventListener.call(view, type, judge, true);
         },
+      };
+      const approach = (event: Event): void => {
+        if (event.isTrusted && guard.verdict === undefined && element.isConnected) enabled = readiness();
       };
       const judge = (event: Event): void => {
         if (!event.isTrusted) return;
         if (guard.verdict === undefined) {
           const { clientX, clientY } = event as MouseEvent;
-          let ready: Readiness = { ok: false, reason: 'it left the document' };
-          if (element.isConnected) ready = isNativelyDisabled(labelled(element)) ? { ok: false, reason: 'it is disabled' } : ops.checkEnabled(false);
-          guard.verdict = ready.ok ? hitTestFor(element, clientX, clientY) : ready;
+          const ready = element.isConnected ? enabled : { ok: false as const, reason: 'it left the document' };
+          guard.verdict = ready.ok && !event.composedPath().includes(element) ? hitTestFor(element, clientX, clientY) : ready;
         }
         if (guard.verdict.ok) return;
         if (event.type === 'pointerdown' || event.type === 'pointerup') guard.blocked += 1;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
+      for (const target of [view, element]) for (const type of moves) EventTarget.prototype.addEventListener.call(target, type, approach);
       for (const type of types) EventTarget.prototype.addEventListener.call(view, type, judge, true);
       guards.set(element, guard);
       return element;
