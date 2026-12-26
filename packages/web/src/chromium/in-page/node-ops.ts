@@ -3512,16 +3512,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const ownedHiddenFromName = (element: Element, style: CSSStyleDeclaration): boolean => hiddenFromName(element, style) || isAriaHidden(element);
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false, inDescription?: boolean): string => {
       if (skipForText(el) || visited.has(el)) return '';
-      visited.add(el);
       if (!inReference) {
         const refTargets = labelledByTargetsOf(el);
         if (refTargets.length > 0) {
           const refParts = refTargets
-            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false).trim())
+            .map((node) => rawAccTextOf(node, visited, true, hiddenAllowed || (node !== el && isAriaHidden(node)), false, false).trim())
             .filter(Boolean);
           if (refParts.length > 0) return refParts.join(' ');
         }
       }
+      visited.add(el);
       if ((embedded || inReference) && !labelledByTargetsOf(el).includes(el)) {
         const embeddedVal = embeddedControlValueOf(el, visited, inReference, hiddenAllowed);
         if (embeddedVal !== null) return embeddedVal;
@@ -3586,17 +3586,17 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         );
         if (isTableOrNonContent) {
           if (visited.has(childEl)) return;
-          visited.add(childEl);
           let childLabel: string | null = null;
           const refTargets = inReference ? [] : labelledByTargetsOf(childEl);
           if (refTargets.length > 0) {
             const named = refTargets
               .filter((node) => !visited.has(node))
-              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
+              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || (node !== childEl && isAriaHidden(node)), false, false)))
               .filter(Boolean)
               .join(' ');
             if (named !== '') childLabel = named;
           }
+          visited.add(childEl);
           if (childLabel === null) {
             const childAriaLabel = getAttr(childEl, 'aria-label');
             if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
