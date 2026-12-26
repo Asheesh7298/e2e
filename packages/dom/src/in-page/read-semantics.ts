@@ -970,9 +970,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   type Affine = readonly [a: number, b: number, c: number, d: number, e: number, f: number];
   type Point = readonly [x: number, y: number];
   const PATH_TOKEN = /[MmZzLlHhVvCcSsQqTtAa]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+  const pathTokensOf = (data: string): string[] => Array.from(data.matchAll(PATH_TOKEN), ([token]) => token);
   const pathDataOf = (el: Element, style: CSSStyleDeclaration): string => {
+    const attribute = getAttr(el, 'd') ?? '';
     const computed = style.getPropertyValue('d');
-    return computed === '' ? getAttr(el, 'd') ?? '' : (/^path\(["'](.*)["']\)$/s.exec(computed)?.[1] ?? '');
+    if (computed === '') return attribute;
+    const data = /^path\(["'](.*)["']\)$/s.exec(computed)?.[1] ?? '';
+    const [ours, theirs] = [pathTokensOf(attribute), pathTokensOf(data)];
+    const rounded = ours.length === theirs.length && ours.every((token, k) => token === theirs[k] || Number(Math.fround(Number(token)).toPrecision(6)) === Number(theirs[k]));
+    return rounded ? attribute : data;
   };
   const pathShapeOf = (el: Element, style: CSSStyleDeclaration): string =>
     Array.from(pathDataOf(el, style).matchAll(PATH_TOKEN), ([token]) => (/^[A-Za-z]$/.test(token) ? token.toUpperCase() : 'n')).join('');
@@ -999,9 +1005,47 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const ys = [box.y - grow, box.y + box.height + grow];
     return boxAround(xs.flatMap((x) => ys.map((y) => mappedPoint(matrix, [x, y]))));
   };
+  const arcPointsOf = (from: Point, args: readonly number[], to: Point): Point[] => {
+    const f = Math.fround;
+    const [x0, y0, x1, y1] = [f(from[0]), f(from[1]), f(to[0]), f(to[1])];
+    const [rx = 0, ry = 0, angle = 0, large = 0, sweep = 0] = args.map(f);
+    if (rx === 0 || ry === 0 || (x0 === x1 && y0 === y1)) return [];
+    const snap = (value: number): number => (Math.abs(value) <= 1 / 4096 ? 0 : f(value));
+    const turn = f(angle * f(f(Math.PI) / 180));
+    const [cos, sin] = [snap(Math.cos(turn)), snap(Math.sin(turn))];
+    const [mx, my] = [f(f(x0 - x1) * 0.5), f(f(y0 - y1) * 0.5)];
+    const [tx, ty] = [f(f(cos * mx) + f(sin * my)), f(f(-sin * mx) + f(cos * my))];
+    const fit = f(f(f(tx * tx) / f(rx * rx)) + f(f(ty * ty) / f(ry * ry)));
+    const grow = fit > 1 ? f(Math.sqrt(fit)) : 1;
+    const [sx, sy] = [f(Math.abs(rx) * grow), f(Math.abs(ry) * grow)];
+    const [a, b, c, d] = [f(f(1 / sx) * cos), f(f(1 / sx) * sin), f(f(1 / sy) * -sin), f(f(1 / sy) * cos)];
+    const unit = (x: number, y: number): Point => [f(f(x * a) + f(y * b)), f(f(x * c) + f(y * d))];
+    const back = ([x, y]: Point): Point => [cos * sx * x - sin * sy * y, sin * sx * x + cos * sy * y];
+    const [u1, u2] = [unit(x0, y0), unit(x1, y1)];
+    const [dx, dy] = [f(u2[0] - u1[0]), f(u2[1] - u1[1])];
+    const root = f(Math.sqrt(Math.max(f(f(1 / f(f(dx * dx) + f(dy * dy))) - 0.25), 0)));
+    const scale = sweep === large ? -root : root;
+    const [cx, cy] = [f(f(f(u1[0] + u2[0]) * 0.5) - f(dy * scale)), f(f(f(u1[1] + u2[1]) * 0.5) + f(dx * scale))];
+    const start = f(Math.atan2(f(u1[1] - cy), f(u1[0] - cx)));
+    const full = 2 * f(Math.PI);
+    let sweepAngle = f(f(Math.atan2(f(u2[1] - cy), f(u2[0] - cx))) - start);
+    if (sweepAngle < 0 && sweep === 1) sweepAngle = f(sweepAngle + full);
+    else if (sweepAngle > 0 && sweep === 0) sweepAngle = f(sweepAngle - full);
+    if (Math.abs(sweepAngle) < Math.PI / 1e6) return [];
+    const segments = Math.ceil(Math.abs(f(sweepAngle / f(full / 3))));
+    const step = sweepAngle / segments;
+    const t = Math.tan(step / 2);
+    const points: Point[] = [];
+    for (let k = 1; k <= segments; k++) {
+      const [ex, ey] = [Math.cos(start + k * step), Math.sin(start + k * step)];
+      points.push(back([cx + ex + t * ey, cy + ey - t * ex]));
+      if (k < segments) points.push(back([cx + ex, cy + ey]));
+    }
+    return points;
+  };
   const PATH_ARITY: Readonly<Record<string, number>> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
   const pathPointsOf = (data: string): Point[] | null => {
-    const tokens = Array.from(data.matchAll(PATH_TOKEN), ([token]) => token);
+    const tokens = pathTokensOf(data);
     const points: Point[] = [];
     let at: Point = [0, 0];
     let start: Point = at;
@@ -1015,7 +1059,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const kind = command.toUpperCase();
       const arity = PATH_ARITY[kind];
       if (arity === undefined || (arity === 0 && !letter)) break;
-      if (kind === 'A') return null;
+      if (kind === 'A' && !tokens.slice(i + 3, i + 5).every((flag) => flag === '0' || flag === '1')) return null;
       const args = tokens.slice(i, i + arity).map(Number);
       if (args.length < arity || args.some(Number.isNaN)) break;
       i += arity;
@@ -1029,6 +1073,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       } else if (kind === 'Q' || kind === 'T') {
         lastControl = kind === 'Q' ? point(0) : reflected('QT');
         points.push(lastControl);
+      } else if (kind === 'A') {
+        points.push(...arcPointsOf(at, args, point(5)));
       }
       if (kind === 'Z') at = start;
       else if (kind === 'H') at = [ox + args[0]!, at[1]];
